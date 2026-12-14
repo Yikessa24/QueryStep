@@ -75,6 +75,32 @@ class WorkbenchAPITest(unittest.TestCase):
         self.client.put(path, json={"sql": "", "version": 1}).raise_for_status()
         self.assertEqual(self.client.get(self.path).json()["draft"], {"sql": "", "version": 2})
 
+    def test_every_public_task_reaches_the_ledger_after_a_six_scenario_check(self):
+        from course_content.sql_tasks import SCENARIOS, TASK_IDS, _get_task
+
+        self.assertCountEqual([row["id"] for row in self.tasks], TASK_IDS)
+        for task_id in TASK_IDS:
+            with self.subTest(task=task_id):
+                # Separate synthetic learners can submit the same client-generated
+                # key without seeing each other's exercises or private records.
+                self.client.post("/api/session?restart=true").raise_for_status()
+                path = f"/api/sql/tasks/{task_id}"
+                raw = "  " + _get_task(task_id).reference_sql + "\n"
+                body = {"sql": raw, "action": "check", "idempotency_key": "catalog-check-1"}
+                row = self.client.post(path+"/runs", json=body).raise_for_status().json()
+                done = self.settled(row["id"])
+                self.assertEqual(done["status"], "completed")
+                item, = self.client.get(path+"/submissions").raise_for_status().json()["items"]
+                self.assertEqual(item["run_id"], row["id"])
+                self.assertEqual(item["verdict"], "passed")
+                self.assertEqual(item["assessment"]["scenarios_checked"], len(SCENARIOS))
+                self.assertEqual(item["raw_sql"], raw)
+                self.assertEqual(item["normalized_sql"], raw.strip())
+                self.assertFalse(item["assisted"])
+        with self.app.state.practice.db.transaction() as db:
+            self.assertEqual(len(db.scalars(select(SQLRun)).all()), len(TASK_IDS))
+            self.assertIsNone(db.scalar(select(Attempt)))
+
     def test_run_idempotency_does_not_change_formal_history(self):
         original = self.client.get("/api/practice/progress").json()
         first = self.submit().raise_for_status().json()
@@ -104,6 +130,78 @@ class WorkbenchAPITest(unittest.TestCase):
             response = self.client.post(path, json={}) if suffix else self.client.get(path)
             self.assertEqual(response.status_code, 404)
         self.assertEqual(self.client.get(self.path).json()["runs"], [])
+
+    def test_invalid_requests_do_not_enter_queue_or_consume_quota(self):
+        for sql in ("   ", "\t\n", "SELECT 1 /*" + "中" * 2750 + "*/", "SELECT 1\x00"):
+            self.assertEqual(self.submit(sql=sql).status_code, 422)
+        self.assertEqual(self.client.get(self.path).json()["runs"], [])
+        self.assertEqual(self.client.get("/api/sql/tasks").json()["sql_limits"],
+                         {"characters": 6000, "utf8_bytes": 8192})
+        self.client.put(self.path + "/draft", json={"sql": "中" * 3000, "version": 0}).raise_for_status()
+        accepted = self.submit(sql="  SELECT 1  ").raise_for_status().json()
+        self.assertEqual(accepted["sql"], "SELECT 1")
+        result = self.settled(accepted["id"])
+        metrics = result["result"]["metrics"]
+        self.assertGreaterEqual(metrics["queue_wait_ms"], 0)
+        self.assertEqual(metrics["trace_id"], accepted["id"])
+        self.assertTrue(all(e["trace_id"] == accepted["id"] for e in result["events"]))
+
+    def test_submission_ledger_keeps_original_is_private_and_expires(self):
+        from datetime import timedelta
+        from api.submissions import Submission, purge_expired
+        from api.workbench import now
+        raw = "  SELECT 1  \n"
+        first = self.submit(sql=raw).raise_for_status().json()
+        self.settled(first["id"])
+        self.submit(sql=raw).raise_for_status()
+        self.assertEqual(self.submit("invalid-key", sql="\n ").status_code, 422)
+        self.assertEqual(self.submit("invalid-key", sql="\n ").status_code, 422)
+        huge = self.submit("invalid-long", sql="X" * 7000)
+        self.assertEqual(huge.status_code, 422)
+        self.assertNotIn("XXXX", huge.text)
+        self.client.post(self.path + "/skip", json={"idempotency_key": "skip-0001"}).raise_for_status()
+        path = self.path + "/submissions"
+        rows = self.client.get(path).json()["items"]
+        self.assertEqual([r["verdict"] for r in rows], ["unanswered", "invalid_format", "unanswered", "inconclusive"])
+        self.assertIsNone(rows[1]["raw_sql"])
+        self.assertEqual(rows[-1]["raw_sql"], raw)
+        self.assertEqual(rows[-1]["normalized_sql"], "SELECT 1")
+        self.assertFalse(rows[-1]["assisted"])
+        with self.app.state.practice.db.transaction() as db:
+            purge_expired(db, now() + timedelta(days=31))
+            remaining = db.scalars(select(Submission)).all()
+            self.assertEqual(len(remaining), 1)
+            self.assertIsNone(remaining[0].raw_sql)
+            self.assertEqual(len(db.scalars(select(SQLRun)).all()), 1)
+        self.client.post("/api/session?restart=true").raise_for_status()
+        self.assertEqual(self.client.get(path).json()["items"], [])
+
+    def test_classifies_sql_without_changing_formal_progress(self):
+        for i, (sql, verdict) in enumerate([
+            ("DELETE FROM orders", "unsafe_operation"),
+            ("SELECT FROM orders", "syntax_error"),
+            ("SELECT order_id FROM orders UNION SELECT 2", "unsupported"),
+            ("SELECT 2", "semantic_error"),
+            ("SELECT order_id, amount FROM orders WHERE status='paid' AND amount>=100", "passed"),
+        ]):
+            item = self.submit(f"example-{i}", action="check", sql=sql).raise_for_status().json()
+            result = self.settled(item["id"])["result"]
+            self.assertEqual(result["assessment"]["verdict"], verdict)
+        self.assertEqual(self.client.get("/api/practice/progress").json()["total"], 0)
+
+    def test_migration_preserves_existing_drafts_and_topic_id(self):
+        from sqlalchemy import inspect
+        from api.workbench import migrate
+        self.client.put(self.path + "/draft", json={"sql": "SELECT 1", "version": 0}).raise_for_status()
+        engine = self.app.state.practice.db.engine
+        migrate(engine)
+        migrate(engine)
+        self.assertTrue({"ix_sql_runs_queue", "ix_sql_runs_task_history"} <=
+                        {idx["name"] for idx in inspect(engine).get_indexes("sql_runs")})
+        self.assertEqual(self.client.get(self.path).json()["draft"], {"sql": "SELECT 1", "version": 1})
+        item = self.client.post("/api/practice/next", json={}).raise_for_status().json()["item"]
+        self.assertIn(item["topic_id"], {t["topic"] for t in self.tasks})
+        self.assertNotEqual(item["topic"], item["topic_id"])
 
     def test_malicious_query_rejected_without_worker_failure(self):
         first = self.submit(sql="ATTACH DATABASE '/tmp/should-not-be-created' AS disk").raise_for_status().json()
@@ -203,6 +301,77 @@ class WorkbenchAPITest(unittest.TestCase):
         self.assertEqual(result["result"]["metrics"]["finish_reason"], "model_unavailable")
         self.assertEqual(result["result"]["metrics"]["model_calls"], 0)
         self.assertIsNone(self.app.state.workbench.lab_task)
+
+    def test_direct_routes_offline_and_feedback_attribution(self):
+        path = self.path + "/submissions"
+        self.assertTrue(self.client.get("/api/sql/tasks").json()["routes_available"])
+        first = self.submit("clarify-001", action="coach", message="帮我看看").raise_for_status().json()
+        answer = self.settled(first["id"])["result"]
+        self.assertEqual(answer["metrics"]["route"], "clarify")
+        self.assertFalse(answer["assistance_provided"])
+        self.assertIsNone(self.app.state.workbench.lab_task)
+        self.client.post(self.path + "/skip", json={"idempotency_key": "skip-first"}).raise_for_status()
+        self.assertFalse(self.client.get(path).json()["items"][0]["assisted"])
+        hint = self.submit("hint-0001", action="coach", message="别运行，只给个提示").raise_for_status().json()
+        result = self.settled(hint["id"])["result"]
+        self.assertEqual(result["metrics"]["tool_calls"], 0)
+        self.assertTrue(result["assistance_provided"])
+        self.assertIsNone(self.app.state.workbench.lab_task)
+        check = self.submit("check-0001", action="check").raise_for_status().json()
+        self.settled(check["id"])
+        self.assertTrue(self.client.get(path).json()["items"][0]["assisted"])
+        followup = self.submit("after-hint", action="coach", message="只给个提示").raise_for_status().json()
+        history = self.settled(followup["id"])["result"]["learning_context"]["practice_activity"]
+        self.assertEqual([(r["action"], r["assisted"]) for r in history],
+                         [("coach", False), ("coach", True), ("check", True)])
+        self.assertEqual(self.client.get("/api/practice/progress").json()["total"], 0)
+
+    def test_simple_intents_do_not_call_model_and_can_resume(self):
+        service = self.app.state.workbench
+        for n, (msg, route, tool) in enumerate([
+            ("只检查语法", "inspect", "inspect_student_sql"), ("运行样例", "run", "run_student_sql"),
+            ("请帮我判题", "check", "check_student_sql"), ("改好了，再验证一次", "revision", "check_student_sql"),
+            ("什么是 LEFT JOIN？", "definition", "search_course"),
+        ]):
+            first = self.submit(f"route-{n:04}", action="coach", message=msg).raise_for_status().json()
+            run = self.settled(first["id"])
+            self.assertEqual(run["status"], "completed", run)
+            result = run["result"]
+            self.assertEqual(result["mode"], "routed")
+            self.assertEqual(result["metrics"]["route"], route)
+            self.assertEqual(result["metrics"]["model_calls"], 0)
+            self.assertEqual(result["metrics"]["provider_calls_this_attempt"], 0)
+            self.assertEqual([e["tool"] for e in result["evidence"]], [tool])
+            if route == "definition":
+                self.assertTrue(result["citations"], result)
+                citation = result["citations"][0]
+                self.assertEqual(citation["text"], result["text"])
+                self.assertNotIn("quote", citation)
+                cards = result["evidence"][0]["data"]["cards"]
+                source = next(c for c in cards if c["citation_id"] == citation["id"])
+                self.assertIn(citation["text"], source["text"])
+                self.assertEqual(result["evidence"][0]["args"]["topic"], "join")
+        with self.app.state.practice.db.transaction() as db:
+            record = db.get(SQLRun, run["id"])
+            record.status = "interrupted"
+        with patch.object(service, "_get_lab", side_effect=AssertionError("Retry replayed a completed tool.")):
+            self.client.post("/api/sql/runs/" + run["id"] + "/resume").raise_for_status()
+            again = self.settled(run["id"])
+            self.assertEqual(again["status"], "completed")
+            self.assertEqual(again["result"]["evidence"], result["evidence"])
+
+    def test_repeated_skips_and_invalid_ledger_bounds(self):
+        from api.submissions import Submission
+        with patch("api.submissions.MAX_INVALID_PER_LEARNER", 3):
+            for i in [1, 1, 2, 3, 4]:
+                self.client.post(self.path + "/skip", json={"idempotency_key": f"skip-{i:04}"}).raise_for_status()
+            rows = self.client.get(self.path + "/submissions").json()["items"]
+            self.assertEqual([r["attempt_number"] for r in rows], [4, 3, 2])
+            self.assertEqual(self.submit("weird-123", sql="SELECT 1" + chr(0)).status_code, 422)
+            with self.app.state.practice.db.transaction() as db:
+                self.assertEqual(len(db.scalars(select(Submission)).all()), 3)
+                self.assertEqual(len(db.scalars(select(SQLRun)).all()), 0)
+            self.assertEqual(self.client.get(self.path + "/submissions").json()["items"][0]["raw_sql"], "SELECT 1" + chr(0))
 
     def test_retrieval_version_is_persisted_with_the_run(self):
         class Model:
@@ -316,7 +485,7 @@ class WorkbenchAPITest(unittest.TestCase):
         self.assertEqual(rec["topic"], "where")
         self.assertEqual(rec["guidance_tier"], "foundation")
         self.assertAlmostEqual(rec["mean_predicted_probability"], 0.42, places=3)
-        self.assertEqual(rec["priority_scenarios"], ["sample", "boundary", "empty", "duplicates"])
+        self.assertEqual(rec["priority_scenarios"], ["sample", "boundary", "empty", "duplicates", "sparse", "mixed"])
         self.assertIn(rec["task_id"], {t["id"] for t in self.tasks if t["topic"] == "where"})
 
         # Submitting a run on that recommended where task attaches structured EpiKT guidance.

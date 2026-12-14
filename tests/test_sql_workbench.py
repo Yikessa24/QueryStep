@@ -1,9 +1,11 @@
 """Synthetic-only tests; never open real databases or read application secrets."""
 
+import ast
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -12,7 +14,7 @@ from time import monotonic
 
 import pytest
 
-from course_content.sql_tasks import SCENARIOS, _get_task, public_tasks, task_view
+from course_content.sql_tasks import SCENARIOS, VERSION, _get_task, public_tasks, task_view
 from sql_lab import query_worker, workbench
 from sql_lab.workbench import dataset_view, evaluate, inspect_sql, run_query
 
@@ -65,7 +67,7 @@ def test_every_reference_passes_all_scenarios_and_python_oracle(task_id, seed):
     task = _get_task(task_id)
     report = evaluate(task_id, task.reference_sql, seed=seed)
     assert report["status"] == "passed", report
-    assert report["passed"] and report["checked"] == report["total"] == 4
+    assert report["passed"] and report["checked"] == report["total"] == len(SCENARIOS)
     assert report["counterexample"] is None
     assert "有限" in report["message"] and "不构成" in report["message"]
     for scenario in SCENARIOS:
@@ -101,22 +103,23 @@ def test_generated_data_is_reproducible_constrained_and_not_relabelled(task_id):
                     db.execute(f'INSERT INTO "{spec.name}" VALUES ({",".join("?" for _ in row)})', row)
             assert db.execute("PRAGMA foreign_key_check").fetchall() == []
             assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-    assert len({json.dumps(tables, sort_keys=True) for tables in samples}) == 4
+    assert len({json.dumps(tables, sort_keys=True) for tables in samples}) == len(SCENARIOS)
     # Scenario content differs beyond generated IDs and row order.
     signatures = [sorted([sorted([repr(row[1:]) for row in table["rows"]]) for table in tables])
                   for tables in samples]
-    assert len({repr(value) for value in signatures}) == 4
+    assert len({repr(value) for value in signatures}) == len(SCENARIOS)
 
 
 def test_public_contract_and_answers_never_leak():
-    assert [task["id"] for task in public_tasks()] == list(IDS)
+    assert [task["id"] for task in public_tasks()][:len(IDS)] == list(IDS)
+    assert len(public_tasks()) == 84
     for item in public_tasks():
         assert set(item) == {"id", "title", "topic", "concepts"}
         view = task_view(item["id"])
         assert set(view) == {"id", "title", "prompt", "topic", "concepts", "starter_sql",
                              "dialect", "version", "tables", "ordered"}
-        assert view["dialect"] == "sqlite" and view["version"] == 1
-        assert view["ordered"] == (item["id"] == "order_top")
+        assert view["dialect"] == "sqlite" and view["version"] == VERSION
+        assert view["ordered"] == (item["id"] in {"order_top", "best_matches", "second_score", "lightest", "busy_zones", "priced_art", "top_supply"})
         assert view["tables"] == dataset_view(item["id"])["tables"]
         report = evaluate(item["id"], "SELECT 1")
         serialized = json.dumps([item, view, report], ensure_ascii=False)
@@ -166,7 +169,7 @@ def test_valid_equivalent_queries(task_id, sql):
 def test_boundary_counterexample_after_sample_passes(task_id, sql):
     report = evaluate(task_id, sql, seed=5)
     assert report["status"] == "mismatch" and not report["passed"]
-    assert report["checked"] == 2 and report["total"] == 4
+    assert report["checked"] == 2 and report["total"] == len(SCENARIOS)
     example = report["counterexample"]
     assert example["scenario"] == "boundary" and example["seed"] == 5
     assert example["tables"] == dataset_view(task_id, "boundary", 5)["tables"]
@@ -255,6 +258,20 @@ def test_comments_semicolon_string_and_allowed_functions_are_not_false_positives
         assert run_query("filter_paid", sql)["status"] == "ok", sql
 
 
+@pytest.mark.parametrize("join", ["JOIN", "LEFT JOIN"])
+def test_join_using_matches_explicit_on_for_a_shared_column(join):
+    sql = f"SELECT c.customer_id, count(o.order_id) FROM customers c {join} orders o "
+    group = " GROUP BY c.customer_id ORDER BY c.customer_id"
+    using = sql + "USING (customer_id)" + group
+    explicit = sql + "ON c.customer_id=o.customer_id" + group
+    assert inspect_sql("left_join_counts", using)["valid"]
+    result = run_query("left_join_counts", using, "boundary")
+    baseline = run_query("left_join_counts", explicit, "boundary")
+    assert result["status"] == baseline["status"] == "ok"
+    assert result["rows"] == baseline["rows"]
+    assert result["rows"]
+
+
 def test_length_depth_nodes_join_and_result_limits():
     cases = ["SELECT 1" + " " * query_worker.MAX_SQL_BYTES,
              "SELECT " + "(" * 40 + "1" + ")" * 40,
@@ -341,7 +358,7 @@ def test_pre_cancelled_work_never_launches_a_worker(monkeypatch):
     assert result["rows"] == [] and len(result["fingerprint"]) == 64
     report = evaluate("group_counts", "SELECT 1", cancel_event=cancel_event)
     assert report["status"] == "timeout" and report["message"] == "query_cancelled"
-    assert report["checked"] == 0 and report["total"] == 4
+    assert report["checked"] == 0 and report["total"] == len(SCENARIOS)
     assert not report["passed"] and report["query_result"] is report["counterexample"] is None
 
 
@@ -409,6 +426,7 @@ def test_cancel_long_bounded_read_reaps_worker_and_stops_scenarios(monkeypatch, 
 
 @pytest.mark.parametrize("stage", ["student", "reference", "scenario"])
 def test_evaluation_cancellation_between_workers_stops_next_launch(monkeypatch, stage):
+    workbench._references.clear()  # exercise the cold path
     cancel_event = Event()
     calls = []
     original_run = workbench.run_query
@@ -433,7 +451,7 @@ def test_evaluation_cancellation_between_workers_stops_next_launch(monkeypatch, 
     report = evaluate("group_counts", _get_task("group_counts").reference_sql, cancel_event=cancel_event)
     assert report["status"] == "timeout" and report["message"] == "query_cancelled"
     assert not report["passed"] and report["counterexample"] is None
-    assert report["checked"] == (1 if stage == "scenario" else 0) and report["total"] == 4
+    assert report["checked"] == (1 if stage == "scenario" else 0) and report["total"] == len(SCENARIOS)
     assert calls == ["sample"] * (1 if stage == "student" else 2)
 
 
@@ -486,12 +504,13 @@ def test_authorizer_and_function_whitelist_even_if_ast_gate_is_bypassed():
     ("SELECT order_id FROM orders OFFSET 1", "syntax_error"),
 ])
 def test_sqlite_diagnostics_are_actionable_bounded_codes(sql, code):
+    assert inspect_sql("filter_paid", sql) == {"valid": False, "error": code}
     result = run_query("filter_paid", sql)
     assert result["status"] == "error" and result["error"] == code
     assert result["columns"] == result["rows"] == [] and result["row_count"] == 0
     report = evaluate("filter_paid", sql)
     assert report["status"] == "error" and report["message"] == code
-    assert report["checked"] == 0 and report["total"] == 4
+    assert report["checked"] == 0 and report["total"] == len(SCENARIOS)
     assert report["query_result"]["error"] == code and report["counterexample"] is None
 
 
@@ -499,11 +518,33 @@ def test_sqlite_diagnostics_are_actionable_bounded_codes(sql, code):
     ("SELECT * FROM orders WHERE", "invalid_sql"),
     ("SELECT * FROM orders WHERE (", "invalid_sql"),
     ("SELECT * FROM missing", "table_not_allowed"),
+    ("SELECT * FROM orders RIGHT JOIN orders b USING (order_id)", "join_not_allowed"),
+    ("SELECT * FROM orders NATURAL JOIN orders b", "join_not_allowed"),
+    ("SELECT * FROM orders LIMIT 1001", "limit_not_allowed"),
+    ("SELECT '" + "x" * 1025 + "'", "literal_too_large"),
+    ('SELECT amount AS "not valid" FROM orders', "invalid_identifier"),
 ])
 def test_parser_rejections_remain_safe(sql, code):
     assert inspect_sql("filter_paid", sql) == {"valid": False, "error": code}
     result = run_query("filter_paid", sql)
     assert result["status"] == "rejected" and result["error"] == code
+
+
+def test_web_has_chinese_messages_for_sql_engine_failures():
+    root = Path(__file__).resolve().parents[1]
+    labels = json.loads((root / "web/src/sqlEngineErrors.json").read_text(encoding="utf-8"))
+    # SQLite runtime diagnostics are mapped dynamically. Pick up new literal
+    # rejections and worker failures directly from the Python call sites.
+    codes = {"unknown_column", "unknown_table", "ambiguous_column", "invalid_aggregate",
+             "syntax_error", "query_error", "invalid_sql", "sql_too_large"}
+    for source in ("sql_lab/query_worker.py", "sql_lab/workbench.py", "course_content/sql_tasks.py"):
+        for node in ast.walk(ast.parse((root / source).read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in {"Rejected", "_failure", "ValueError"} and node.args
+                    and isinstance(node.args[-1], ast.Constant)):
+                codes.add(node.args[-1].value)
+    assert not codes.difference(labels)
+    assert all(any("\u4e00" <= c <= "\u9fff" for c in text) for text in labels.values())
 
 
 @pytest.mark.parametrize("sql,code", [
@@ -576,3 +617,19 @@ def test_linux_worker_rss_reads_proc_statm_not_fork_inherited_ru_maxrss(monkeypa
     monkeypatch.setattr(builtins, "open", fake_open)
     assert query_worker._current_rss_bytes() == 6400 * 4096
     assert query_worker._current_rss_bytes() < query_worker.MEMORY_BYTES
+
+def test_large_worker_request_survives_slow_reader(monkeypatch, tmp_path):
+    # Larger than a pipe buffer. CPython 3.11 can stop sending unwritten bytes
+    # after the first communicate(timeout=...) when subsequent input is None.
+    worker = tmp_path / "reader.py"
+    worker.write_text(
+        "import hashlib,json,sys,time\n"
+        "time.sleep(.12)\n"
+        "data=sys.stdin.buffer.read()\n"
+        "print(json.dumps({'sha256':hashlib.sha256(data).hexdigest()}))\n"
+    )
+    monkeypatch.setattr(workbench, "_WORKER", worker)
+    payload = {"padding": "a" * (120 * 1024)}
+    from hashlib import sha256
+    import json
+    assert workbench._invoke(payload) == {"sha256": sha256(json.dumps(payload).encode()).hexdigest()}

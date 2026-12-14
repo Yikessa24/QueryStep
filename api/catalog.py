@@ -39,7 +39,7 @@ class Item:
     def public(self) -> dict:
         return {
             "id": self.id, "title": self.title, "prompt": self.prompt,
-            "options": self.options, "level": self.level, "topic": TOPIC_NAMES[self.topic],
+            "options": self.options, "level": self.level, "topic": TOPIC_NAMES[self.topic], "topic_id": self.topic,
         }
 
 

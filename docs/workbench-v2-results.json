@@ -1,0 +1,243 @@
+{
+  "date": "2026-12-12",
+  "suite": "workbench-mutations-v2",
+  "suite_hash": "bb6e9f6ac5b38a563ee3880158173af4d5dab1a8f9e70bdbfafbe2d81ffc776d",
+  "sqlglot": "28.10.1",
+  "independent_external_test": false,
+  "provider_calls": 0,
+  "label_audit": {
+    "passed": true,
+    "cases": 636,
+    "scenario_seed_checks": 9540,
+    "scenarios": [
+      "sample",
+      "boundary",
+      "empty",
+      "duplicates",
+      "sparse"
+    ],
+    "seeds": [
+      0,
+      17,
+      73
+    ],
+    "labels_changed": false,
+    "failures": []
+  },
+  "engine_baseline": {
+    "all": {
+      "programs": 636,
+      "wrong": 439,
+      "correct": 137,
+      "rejected": 60,
+      "mutation_detection_rate": 1.0,
+      "false_accusation_rate": 0.0,
+      "unsupported_rejection_rate": 1.0,
+      "incomplete_programs": 0
+    },
+    "dev": {
+      "programs": 356,
+      "wrong": 240,
+      "correct": 80,
+      "rejected": 36,
+      "mutation_detection_rate": 1.0,
+      "false_accusation_rate": 0.0,
+      "unsupported_rejection_rate": 1.0,
+      "incomplete_programs": 0
+    },
+    "test": {
+      "programs": 280,
+      "wrong": 199,
+      "correct": 57,
+      "rejected": 24,
+      "mutation_detection_rate": 1.0,
+      "false_accusation_rate": 0.0,
+      "unsupported_rejection_rate": 1.0,
+      "incomplete_programs": 0
+    },
+    "first_counterexample": {
+      "seed": 0,
+      "counts": {
+        "boundary": 58,
+        "sample": 363,
+        "duplicates": 13,
+        "sparse": 5
+      }
+    }
+  },
+  "mutation_families": {
+    "targeted": 87,
+    "missing_where": 15,
+    "boolean": 13,
+    "missing_condition": 24,
+    "comparison": 65,
+    "projection_order": 24,
+    "missing_column": 48,
+    "truncation": 27,
+    "pagination": 30,
+    "compound": 11,
+    "double_negation": 16,
+    "additional_sort": 27,
+    "reverse_operands": 34,
+    "derived_table": 30,
+    "renamed": 30,
+    "unsupported_cte": 30,
+    "unsupported_union": 30,
+    "null_test": 6,
+    "missing_distinct": 5,
+    "extra_column": 6,
+    "missing_group": 10,
+    "missing_having": 2,
+    "aggregate": 53,
+    "missing_unmatched": 5,
+    "missing_limit": 2,
+    "sort_direction": 5,
+    "missing_offset": 1
+  },
+  "diagnosis": {
+    "evidence_first": {
+      "cases": 180,
+      "complete_diagnosis": 179,
+      "clarification_requested": 1,
+      "verified_requested_result": 179,
+      "consistent_evidence": 179,
+      "evidence_checked": 179,
+      "valid_course_citations": 180,
+      "citations_checked": 180,
+      "provider_calls": 0,
+      "calls_reporting_total_tokens": 0,
+      "reported_total_tokens": null,
+      "fallbacks": {
+        "needs_clarification": 1
+      },
+      "p50_ms": 548.0,
+      "p95_ms": 641.0
+    }
+  },
+  "epikt": {
+    "tasks": 30,
+    "profiles_per_task": 5,
+    "distinct_learner_rows": 10,
+    "task_profile_tiers": {
+      "boundary": 49,
+      "transfer": 97,
+      "foundation": 4
+    }
+  },
+  "load_check": {
+    "users": 6,
+    "rounds": {
+      "cold": {
+        "queue": {
+          "p50_ms": 990.15,
+          "p95_ms": 1995.02
+        },
+        "execution": {
+          "p50_ms": 977.39,
+          "p95_ms": 1002.86
+        },
+        "total": {
+          "p50_ms": 2060.11,
+          "p95_ms": 3020.22
+        }
+      },
+      "warm": {
+        "queue": {
+          "p50_ms": 507.16,
+          "p95_ms": 997.39
+        },
+        "execution": {
+          "p50_ms": 487.95,
+          "p95_ms": 493.34
+        },
+        "total": {
+          "p50_ms": 1022.35,
+          "p95_ms": 1531.83
+        }
+      }
+    },
+    "environment": "in-process ASGI with synthetic SQLite database"
+  },
+  "retrieval": {
+    "course": {
+      "cases_sha256": "3ce3b8c7f21424603582e0f006f1ebde54c70ad6bcef5fb297faf076db409f62",
+      "corpus": "2a329b4f082cd0af1a6b3105fb85d9a0903e39a0860436c5e601346b362b66a0",
+      "hybrid_before": {
+        "count": 218,
+        "positive": 178,
+        "negative": 40,
+        "false_hit": 21,
+        "all_evidence": 116,
+        "recall_at_3": 0.7154471544715447,
+        "mrr_at_3": 0.7106741573033707,
+        "ndcg_at_3": 0.6831747717580751,
+        "p50_ms": 10.378,
+        "p95_ms": 12.986
+      },
+      "hybrid_after": {
+        "count": 218,
+        "positive": 178,
+        "negative": 40,
+        "false_hit": 2,
+        "all_evidence": 127,
+        "recall_at_3": 0.7642276422764228,
+        "mrr_at_3": 0.7724719101123594,
+        "ndcg_at_3": 0.7429838457731262,
+        "p50_ms": 6.141,
+        "p95_ms": 7.563
+      }
+    },
+    "tutor": {
+      "cases_sha256": "236bbd1d00594d66900db075d3cc194746939ac6df9f28fee855c388e15fd9fb",
+      "corpus": "2a329b4f082cd0af1a6b3105fb85d9a0903e39a0860436c5e601346b362b66a0",
+      "hybrid_before": {
+        "count": 187,
+        "positive": 154,
+        "negative": 33,
+        "false_hit": 18,
+        "all_evidence": 106,
+        "recall_at_3": 0.7395348837209302,
+        "mrr_at_3": 0.739177489177489,
+        "ndcg_at_3": 0.711529095485748,
+        "p50_ms": 10.354,
+        "p95_ms": 12.587
+      },
+      "hybrid_after": {
+        "count": 187,
+        "positive": 154,
+        "negative": 33,
+        "false_hit": 1,
+        "all_evidence": 112,
+        "recall_at_3": 0.772093023255814,
+        "mrr_at_3": 0.7846320346320345,
+        "ndcg_at_3": 0.7548774321273797,
+        "p50_ms": 6.11,
+        "p95_ms": 7.362
+      }
+    },
+    "paired_evidence": {
+      "before": {
+        "both": 57,
+        "facts": 115,
+        "single": 9,
+        "false_hits": 6,
+        "attempts": 116,
+        "retries": 0,
+        "slots_per_question": 11.4,
+        "p50_ms": 24.32,
+        "p95_ms": 34.55
+      },
+      "final": {
+        "both": 57,
+        "facts": 115,
+        "single": 10,
+        "false_hits": 0,
+        "attempts": 116,
+        "retries": 0,
+        "slots_per_question": 11.4,
+        "p50_ms": 9.12,
+        "p95_ms": 11.03
+      }
+    }
+  }
+}

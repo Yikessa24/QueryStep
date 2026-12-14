@@ -204,6 +204,7 @@ class DiagnosisGraphTest(unittest.IsolatedAsyncioTestCase):
         from api.diagnostics import migrate, now
         from api.learning_memory import LearningMemory, active_memories
         from evals.diagnosis_cases import MEMORY_CASES
+        from evals.extended_cases import memory_matrix
 
         with TemporaryDirectory() as temp:
             database = Database(f"sqlite:///{temp}/memories.db")
@@ -219,7 +220,7 @@ class DiagnosisGraphTest(unittest.IsolatedAsyncioTestCase):
                 db.flush()
                 db.add(Attempt(decision_id="decision", learner_id="learner-a", event_seq=1, item_id=75,
                                option=0, correct=False, idempotency_key="memory-matrix"))
-            for case, remembered_topic, current_topic, owner, reader, deleted, expected in MEMORY_CASES:
+            for case, remembered_topic, current_topic, owner, reader, deleted, expected in (*MEMORY_CASES, *memory_matrix()):
                 with self.subTest(case=case), database.transaction() as db:
                     record = LearningMemory(id=case, learner_id=owner, proposal_id=case,
                                             decision_id="decision", topic=remembered_topic, summary="复习点",

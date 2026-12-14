@@ -4,6 +4,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from course_content.sql_tasks import SCENARIOS as WORKBENCH_SCENARIOS, TASK_IDS
+from sql_lab.input_rules import SQLText
+
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -237,10 +240,8 @@ INSPECT_STUDENT_SQL_TOOL = "inspect_student_sql"
 RUN_STUDENT_SQL_TOOL = "run_student_sql"
 CHECK_STUDENT_SQL_TOOL = "check_student_sql"
 
-TaskId = Literal["filter_paid", "null_contacts", "distinct_cities", "group_counts", "having_totals",
-                 "inner_join_orders", "left_join_counts", "left_join_filter", "sum_totals", "order_top"]
-Scenario = Literal["sample", "boundary", "empty", "duplicates"]
-WORKBENCH_SCENARIOS = ("sample", "boundary", "empty", "duplicates")
+TaskId = Literal[*TASK_IDS]
+Scenario = Literal[*WORKBENCH_SCENARIOS]
 SQLDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Seed = Annotated[int, Field(ge=0, le=1_000_000)]
 SQLValue = str | int | Annotated[float, Field(allow_inf_nan=False)] | None
@@ -251,7 +252,7 @@ class SQLTaskRequest(Contract):
 
 
 class InspectStudentSQLRequest(SQLTaskRequest):
-    sql: str = Field(min_length=1, max_length=6000)
+    sql: SQLText
 
 
 class RunStudentSQLRequest(InspectStudentSQLRequest):
@@ -261,7 +262,7 @@ class RunStudentSQLRequest(InspectStudentSQLRequest):
 
 class CheckStudentSQLRequest(InspectStudentSQLRequest):
     scenarios: list[Scenario] = Field(default_factory=lambda: list(WORKBENCH_SCENARIOS),
-                                      min_length=1, max_length=4)
+                                      min_length=1, max_length=len(WORKBENCH_SCENARIOS))
     seed: Seed = 0
 
     @model_validator(mode="after")
@@ -320,6 +321,7 @@ class InspectStudentSQLResult(StudentSQLIdentity):
 
 
 class StudentQueryResult(Contract):
+    features: list[str] | None = None
     status: Literal["ok", "rejected", "error", "timeout"]
     columns: list[str]
     rows: list[list[SQLValue]]
@@ -358,13 +360,23 @@ class SQLCounterexample(Contract):
         return self
 
 
+class MethodEvidence(Contract):
+    missing: list[str]
+    forbidden: list[str]
+    observed: list[str]
+    allow_alternative: bool
+    satisfied: bool
+    hint: str
+
+
 class CheckStudentSQLResult(StudentSQLIdentity):
-    scenarios: list[Scenario] = Field(min_length=1, max_length=4)
+    requirements: MethodEvidence | None = None
+    scenarios: list[Scenario] = Field(min_length=1, max_length=len(WORKBENCH_SCENARIOS))
     seed: Seed
-    status: Literal["passed", "mismatch", "rejected", "error", "timeout"]
+    status: Literal["passed", "mismatch", "requirement_mismatch", "rejected", "error", "timeout"]
     passed: bool
-    checked: int = Field(ge=0, le=4)
-    total: int = Field(ge=1, le=4)
+    checked: int = Field(ge=0, le=len(WORKBENCH_SCENARIOS))
+    total: int = Field(ge=1, le=len(WORKBENCH_SCENARIOS))
     counterexample: SQLCounterexample | None
     message: str
     query_result: StudentQueryResult | None
@@ -374,6 +386,11 @@ class CheckStudentSQLResult(StudentSQLIdentity):
         if (len(set(self.scenarios)) != len(self.scenarios) or self.total != len(self.scenarios)
                 or self.checked > self.total or self.passed != (self.status == "passed")
                 or (self.passed and (self.checked != self.total or self.counterexample is not None))
+                or (self.status == "requirement_mismatch" and (
+                    not self.requirements or self.requirements.satisfied or self.requirements.allow_alternative
+                    or self.counterexample is not None or self.checked != self.total))
+                or (self.passed and self.requirements and not (
+                    self.requirements.satisfied or self.requirements.allow_alternative))
                 or (self.status == "mismatch" and self.counterexample is None)):
             raise ValueError("Evaluation status and counts must be consistent.")
         for evidence in (self.counterexample, self.query_result):

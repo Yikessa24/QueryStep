@@ -77,7 +77,9 @@ async def evaluate(args, model):
             print(row["case"], row["passed"], row["status"], flush=True)
             return row
 
-        rows = await asyncio.gather(*(run(case) for case in CASES))
+        from evals.extended_cases import coach_cases
+        pool = CASES + tuple(coach_cases()) if args.extended else CASES
+        rows = await asyncio.gather(*(run(case) for case in pool))
     times = [row["elapsed_ms"] for row in rows]
     return {"retrieval": args.retrieval, "passed": sum(row["passed"] for row in rows),
             "p50_ms": round(median(times), 2),
@@ -91,7 +93,8 @@ async def main(args):
                       allow_insecure_http=os.environ.get("QUERYSTEP_LLM_ALLOW_INSECURE_HTTP") == "1")
     try:
         report = await evaluate(args, model)
-        args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        with args.output.open("x", encoding="utf-8") as output:
+            json.dump(report, output, ensure_ascii=False, indent=2)
         print(report["passed"], len(report["rows"]), report["p50_ms"], report["p95_ms"], flush=True)
     finally:
         await model.aclose()
@@ -100,6 +103,7 @@ async def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extended", action="store_true")
     parser.add_argument("--index", required=True, type=Path)
     parser.add_argument("--embedding-model", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)

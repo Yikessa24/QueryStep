@@ -135,6 +135,12 @@ QUERYSTEP_COACH_ENABLED=1 QUERYSTEP_DIAGNOSTICS_ENABLED=1 QUERYSTEP_PYTHON="$PWD
 
 在桌面点左侧「SQL 实作」。手机点顶部「SQL 实作」，用底部「练习」和「助教」在编辑区与实验教练之间切换。进入后能看到「选择实作任务」和「你的 SQL」。可以直接开始，实作活动单独记录，正式已答题数保持原值。
 
+工作台提供 84 道实作题，按主题分组。保存草稿允许留空。提交时 SQL 最多 6000 个字符、8192 个 UTF-8 字节，中文注释也计入字节数。
+
+展开「作答记录与原始输入」可查看本题近 30 天内最近 20 次提交。点「标记未作答」会保留草稿，单独记录本次跳过。超限提交只记状态。运行历史单独保留去掉首尾空白的 SQL。
+
+已安装教练依赖时，可以试试「只给个提示」「只检查语法」「运行样例」「我改好了，再验证一次」等明确请求。系统直接处理这些请求。展开「运行指标」核对模型调用数。需要解释原因或组合多个步骤时，再由已配置的模型规划。
+
 ### 3.1 写 SQL、运行和查看反例
 
 1. 在「选择实作任务」选「保留零订单客户的计数」。展开「表结构与样例数据」，确认有 `customers` 和 `orders` 两张表。
@@ -157,7 +163,7 @@ QUERYSTEP_COACH_ENABLED=1 QUERYSTEP_DIAGNOSTICS_ENABLED=1 QUERYSTEP_PYTHON="$PWD
    > 为什么没有订单的客户被计为 1？请用 check_student_sql 核对边界并给出提示
 
 2. 等右侧「选定实验」显示「已完成」，先看提示，再展开「查看实验依据」。如果教练调用了 SQL 检查工具，这里会展示它实际执行的验证结果。展开「执行轨迹」，查看是否出现「核对场景与边界」。「运行指标」显示耗时和工具调用次数。
-3. 回到「你的 SQL」，粘贴下面的修正版本，再点「提交验证」。页面应显示「通过当前测试」和「已检查 4 / 4 组数据」。`LEFT JOIN` 保留零订单客户，`COUNT(o.order_id)` 跳过该行的 `NULL`。通过状态对应这四组数据。
+3. 回到「你的 SQL」，粘贴下面的修正版本，再点「提交验证」。页面应显示「通过当前测试」和「已检查 6 / 6 组数据」。`LEFT JOIN` 保留零订单客户，`COUNT(o.order_id)` 跳过该行的 `NULL`。通过状态对应这六组数据。`sparse` 用少量记录检查特殊情况，`mixed` 将多种边界条件组合在一起。教练只核对了部分场景时，仍可点「提交验证」跑完整检查。
 
    ```sql
    SELECT c.customer_id, COUNT(o.order_id) AS order_count
@@ -166,7 +172,7 @@ QUERYSTEP_COACH_ENABLED=1 QUERYSTEP_DIAGNOSTICS_ENABLED=1 QUERYSTEP_PYTHON="$PWD
    GROUP BY c.customer_id;
    ```
 
-**背后用到的技术**　实验教练用 LangGraph 组织 Gemini 的计划、MCP 工具执行和结果反馈。教练可按疑问选择检查当前 SQL、验证边界或查课程。后端校验计划和引用，并把实际执行记录给页面展示。
+**背后用到的技术**　复杂问题由 LangGraph 组织模型规划、MCP 工具执行和结果反馈。后端校验计划和引用，保留实际反例、拒绝原因和同一种子上的完整验证记录。模型建议与最终提示层级不同时，可以在「运行指标」里查看两者及采用依据。
 
 ### 3.3 问 SUM 规则，查看课程检索结果
 
@@ -316,6 +322,19 @@ export QUERYSTEP_TEST_EXPECT_COURSE_CORPUS="$(sqlite3 -readonly artifacts/workbe
 
 ### 7.2 复现 SQL 诊断比较
 
+当前工作台可先执行下列命令，以新建的输出目录为准。第一条可快速确认环境，第二条核对全部 2,290 条程序、405 条非标准输入、额外数据变换及交互判题路径。两条都不调用模型。
+
+```bash
+artifacts/diagnostics-venv/bin/python -m evals.workbench --suite v3 --split test --limit 3 --validate-labels
+artifacts/diagnostics-venv/bin/python -m evals.verify_workbench --output artifacts/sql-regression
+```
+
+外部数据、模型对照和离线盲评见 [V3 复现方法](SQL工作台V3评测.md)。要验证页面与真实 API 联动，可在 8001、5174 端口空闲并装好 Playwright、Chromium 与前后端依赖时执行 `python tests/browser_isolated.py`。该测试使用临时数据库、真实 MCP 与脚本模型。
+
+#### 历史对照
+
+以下命令保留 V1 的案例与默认参数。[V2 历史结果](SQL工作台V2评测.md)单列。用当前代码重跑时，实际工具和提示策略可能已更新。
+
 在项目根目录运行标签审计，不调用模型、不接触学习数据库：
 
 ```bash
@@ -341,10 +360,10 @@ QUERYSTEP_LLM_MODEL=gemini-3-flash artifacts/diagnostics-venv/bin/python -m eval
 
 ### 7.3 尚待执行的人工验收
 
-以下是验收方法，不是已完成的试用结果：
+尚待执行的两项工作是教师独立评阅和真实学习者试用。外部归档中的三位教师给分仅针对该归档中的原始 SQL 提交。
 
-1. 请未参与编写的 SQL 教师或熟悉 SQL 的审核者，独立核对 10 个任务的要求、数据约束、参考查询和 100 个冻结标签，记录不同意见。参考定义位于 `course_content/sql_tasks.py`，标签位于 `evals/workbench_cases.py`；不能只依据程序输出确认程序自己的规则。
-2. 四臂命令可加 `--annotation-output artifacts/workbench-human-review.json` 生成未填写的人审文件。将它与含 arm/答案映射的原报告分开，审核者填写 `manual_review` 中的判断恰当性、提示帮助性、证据支持性及说明。输出结构仍可能暴露实验臂，因此不是严格双盲；未填写字段必须保持 null，不能默认通过。
+1. 从 84 道实作题、2,290 条冻结程序中按表结构、错误类别与方法要求抽样。请未参与编写的 SQL 教师独立核对题面、输入约束、参考答案和标签。保留意见差异与复现用例。题目与标签入口分别为 `course_content/sql_tasks.py`、`evals/workbench_v3.py`。
+2. 评阅教练答复时按 [V3 评阅流程](SQL工作台V3评测.md#94-分发评阅包)生成两份离线 HTML。每人只收自己的一份，意见不一致时再交给第三人。切勿分发 `key.private.json` 和原始运行日志。未评项留空，分开记录随机样本和告警样本。旧四组命令仍可用 `--annotation-output` 导出原版人审格式。
 3. 征得参与者同意后，使用第 7.1 节的独立数据库进行小规模试用。明确告知 SQL 和提问可能发送给已配置模型，不输入个人信息或生产数据库内容，不收集不必要身份信息。
 4. 让参与者自行完成“保留零订单客户”“筛选已付款的连接”“空表求和”三个不同任务，观察能否找到入口、运行、理解反例、自主修正及刷新恢复。记录卡住的位置、误导提示、调用失败、独立完成情况，而不是由演示者代答。
 5. 随后换一个未演示的同类任务，先不提供提示，记录首次独立尝试与理由。只把结果用于发现体验问题和提出教学假设；少量试用不能推出显著学习增益。

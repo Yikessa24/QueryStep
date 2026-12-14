@@ -60,7 +60,7 @@ class WorkbenchContractTest(unittest.TestCase):
             for model in (request, result):
                 self.assertIs(model.model_json_schema()["additionalProperties"], False)
         ids = SQLTaskRequest.model_json_schema()["properties"]["task_id"]["enum"]
-        self.assertEqual(len(ids), 10)
+        self.assertEqual(len(ids), 84)
         self.assertIn("left_join_filter", ids)
         self.assertNotIn("reference_sql", SQLTaskDescription.model_json_schema()["properties"])
         self.assertEqual(KnowledgeRequest.model_fields["topic"].annotation.__args__,
@@ -319,7 +319,7 @@ class WorkbenchBoundaryTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(body["rows"], [])
                 else:
                     self.assertEqual(body["message"], "query_cancelled")
-                    self.assertEqual((body["checked"], body["total"]), (0, 4))
+                    self.assertEqual((body["checked"], body["total"]), (0, len(WORKBENCH_SCENARIOS)))
                     self.assertIsNone(body["query_result"])
 
     async def test_server_sanitizes_engine_errors_and_malformed_results(self):
@@ -584,7 +584,7 @@ class WorkbenchStdioTest(unittest.IsolatedAsyncioTestCase):
             self.assertCountEqual(observed["rows"], task["tables"][0]["rows"])
             passed = await lab.call("workbench", CHECK_STUDENT_SQL_TOOL, {"task_id": TASK, "sql": SQL}, timeout=10)
             self.assertEqual(passed["status"], "passed")
-            self.assertEqual((passed["checked"], passed["total"]), (4, 4))
+            self.assertEqual((passed["checked"], passed["total"]), (len(WORKBENCH_SCENARIOS),) * 2)
             checked = await lab.call("workbench", CHECK_STUDENT_SQL_TOOL,
                                      {"task_id": TASK, "sql": sql, "scenarios": ["boundary"], "seed": 7})
             self.assertEqual((checked["total"], checked["scenarios"], checked["seed"]), (1, ["boundary"], 7))
@@ -617,7 +617,7 @@ class WorkbenchStdioTest(unittest.IsolatedAsyncioTestCase):
                     checked = await lab.call("workbench", CHECK_STUDENT_SQL_TOOL, arguments)
                     CheckStudentSQLResult.model_validate(checked)
                     self.assertEqual((checked["status"], checked["message"]), (status, code))
-                    self.assertEqual((checked["checked"], checked["total"]), (0, 4))
+                    self.assertEqual((checked["checked"], checked["total"]), (0, len(WORKBENCH_SCENARIOS)))
                     self.assertEqual(checked["query_result"]["error"], code)
                     if status == "rejected":
                         inspected = await lab.call("workbench", INSPECT_STUDENT_SQL_TOOL, arguments)

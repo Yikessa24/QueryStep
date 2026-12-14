@@ -1,0 +1,401 @@
+{
+  "suite_hash": "e171583248ab01a5d601ff67f522a2df106b90076e6b8e15b7c735c6c80fba18",
+  "scope": "Synthetic data, locally minimal under single-row deletion with declared constraints and fixed SQL. Not a global minimum.",
+  "witnesses": [
+    {
+      "case_id": "order_top.753046ecfe05",
+      "task_id": "order_top",
+      "seed": 0,
+      "scenario": "mixed",
+      "ordered": true,
+      "input_sha256": "16a7d83c4dccf49477494c92c91d3ca5ecf12ff746bc997c6af80aa785b7ef19",
+      "original_rows": 9,
+      "remaining_rows": 2,
+      "tested_deletions": 21,
+      "query": "SELECT product_id, name, score FROM products ORDER BY COALESCE(score, 0) DESC, product_id LIMIT 3",
+      "tables": [
+        {
+          "name": "products",
+          "columns": [
+            "product_id",
+            "name",
+            "score"
+          ],
+          "types": [
+            "INTEGER",
+            "TEXT",
+            "INTEGER"
+          ],
+          "rows": [
+            [
+              4885,
+              "同名",
+              null
+            ],
+            [
+              10956,
+              "同名",
+              0
+            ]
+          ]
+        }
+      ],
+      "actual_rows": [
+        [
+          4885,
+          "同名",
+          null
+        ],
+        [
+          10956,
+          "同名",
+          0
+        ]
+      ],
+      "expected_rows": [
+        [
+          10956,
+          "同名",
+          0
+        ],
+        [
+          4885,
+          "同名",
+          null
+        ]
+      ],
+      "actual_width": 3,
+      "expected_width": 3
+    },
+    {
+      "case_id": "free_rooms.3d15bb89a6b5",
+      "task_id": "free_rooms",
+      "seed": 0,
+      "scenario": "sparse",
+      "ordered": false,
+      "input_sha256": "92015f030f1d30ee9993b746b910e87124068ad2b71f1a88b86d6ac80e2be233",
+      "original_rows": 11,
+      "remaining_rows": 3,
+      "tested_deletions": 25,
+      "query": "SELECT room_id, floor_no FROM rooms WHERE NOT room_id IN (SELECT room_id FROM works)",
+      "tables": [
+        {
+          "name": "artists",
+          "columns": [
+            "artist_id",
+            "country"
+          ],
+          "types": [
+            "INTEGER",
+            "TEXT"
+          ],
+          "rows": [
+            [
+              79986,
+              "JP"
+            ]
+          ]
+        },
+        {
+          "name": "rooms",
+          "columns": [
+            "room_id",
+            "floor_no"
+          ],
+          "types": [
+            "INTEGER",
+            "INTEGER"
+          ],
+          "rows": [
+            [
+              36383,
+              3
+            ]
+          ]
+        },
+        {
+          "name": "works",
+          "columns": [
+            "work_id",
+            "artist_id",
+            "room_id",
+            "price"
+          ],
+          "types": [
+            "INTEGER",
+            "INTEGER",
+            "INTEGER",
+            "INTEGER"
+          ],
+          "rows": [
+            [
+              25210,
+              79986,
+              null,
+              null
+            ]
+          ]
+        }
+      ],
+      "actual_rows": [],
+      "expected_rows": [
+        [
+          36383,
+          3
+        ]
+      ],
+      "actual_width": 2,
+      "expected_width": 2
+    },
+    {
+      "case_id": "second_score.36106cf27566",
+      "task_id": "second_score",
+      "seed": 0,
+      "scenario": "sparse",
+      "ordered": true,
+      "input_sha256": "aa1b40ab66b3db95d68b65f1e24e7c77b3d44a64077382db7d71869df55d6c5b",
+      "original_rows": 4,
+      "remaining_rows": 3,
+      "tested_deletions": 6,
+      "query": "SELECT DISTINCT score FROM exams ORDER BY score DESC LIMIT 1 OFFSET 1",
+      "tables": [
+        {
+          "name": "courses",
+          "columns": [
+            "course_id",
+            "subject"
+          ],
+          "types": [
+            "INTEGER",
+            "TEXT"
+          ],
+          "rows": [
+            [
+              74738,
+              "数学"
+            ]
+          ]
+        },
+        {
+          "name": "exams",
+          "columns": [
+            "exam_id",
+            "course_id",
+            "term",
+            "score"
+          ],
+          "types": [
+            "INTEGER",
+            "INTEGER",
+            "TEXT",
+            "INTEGER"
+          ],
+          "rows": [
+            [
+              65640,
+              74738,
+              "spring",
+              null
+            ],
+            [
+              29533,
+              74738,
+              "fall",
+              0
+            ]
+          ]
+        }
+      ],
+      "actual_rows": [
+        [
+          null
+        ]
+      ],
+      "expected_rows": [],
+      "actual_width": 1,
+      "expected_width": 1
+    },
+    {
+      "case_id": "city_capacity.ab7170b32111",
+      "task_id": "city_capacity",
+      "seed": 0,
+      "scenario": "duplicates",
+      "ordered": false,
+      "input_sha256": "e6a387d943c542dbfead232bd0133cb2c616ae7eef88cfe7667900a1f643fb9b",
+      "original_rows": 21,
+      "remaining_rows": 2,
+      "tested_deletions": 16,
+      "query": "SELECT city, SUM(seats) FROM halls GROUP BY city HAVING MIN(seats) = (SELECT MAX(n) FROM (SELECT SUM(seats) AS n FROM halls GROUP BY city) AS x)",
+      "tables": [
+        {
+          "name": "halls",
+          "columns": [
+            "hall_id",
+            "city",
+            "seats"
+          ],
+          "types": [
+            "INTEGER",
+            "TEXT",
+            "INTEGER"
+          ],
+          "rows": [
+            [
+              31530,
+              "A",
+              30
+            ],
+            [
+              85182,
+              "A",
+              30
+            ]
+          ]
+        },
+        {
+          "name": "shows",
+          "columns": [
+            "show_id",
+            "hall_id",
+            "genre",
+            "sold"
+          ],
+          "types": [
+            "INTEGER",
+            "INTEGER",
+            "TEXT",
+            "INTEGER"
+          ],
+          "rows": []
+        }
+      ],
+      "actual_rows": [],
+      "expected_rows": [
+        [
+          "A",
+          60
+        ]
+      ],
+      "actual_width": 2,
+      "expected_width": 2
+    },
+    {
+      "case_id": "city_capacity.8b3d422db5c5",
+      "task_id": "city_capacity",
+      "seed": 0,
+      "scenario": "duplicates",
+      "ordered": false,
+      "input_sha256": "e6a387d943c542dbfead232bd0133cb2c616ae7eef88cfe7667900a1f643fb9b",
+      "original_rows": 21,
+      "remaining_rows": 2,
+      "tested_deletions": 16,
+      "query": "SELECT city, SUM(seats) FROM halls GROUP BY city HAVING MAX(seats) = (SELECT MAX(n) FROM (SELECT SUM(seats) AS n FROM halls GROUP BY city) AS x)",
+      "tables": [
+        {
+          "name": "halls",
+          "columns": [
+            "hall_id",
+            "city",
+            "seats"
+          ],
+          "types": [
+            "INTEGER",
+            "TEXT",
+            "INTEGER"
+          ],
+          "rows": [
+            [
+              31530,
+              "A",
+              30
+            ],
+            [
+              85182,
+              "A",
+              30
+            ]
+          ]
+        },
+        {
+          "name": "shows",
+          "columns": [
+            "show_id",
+            "hall_id",
+            "genre",
+            "sold"
+          ],
+          "types": [
+            "INTEGER",
+            "INTEGER",
+            "TEXT",
+            "INTEGER"
+          ],
+          "rows": []
+        }
+      ],
+      "actual_rows": [],
+      "expected_rows": [
+        [
+          "A",
+          60
+        ]
+      ],
+      "actual_width": 2,
+      "expected_width": 2
+    },
+    {
+      "case_id": "meter_gap.3d5ba62046e8",
+      "task_id": "meter_gap",
+      "seed": 0,
+      "scenario": "sample",
+      "ordered": false,
+      "input_sha256": "7d0f6ba461c97da131300f8e6ee518b0fcbcf37c61df54bd1bad7fe37b35abec",
+      "original_rows": 3,
+      "remaining_rows": 1,
+      "tested_deletions": 4,
+      "query": "SELECT sample_id, CASE WHEN demand <= supply THEN 0 ELSE demand + supply END FROM meters",
+      "tables": [
+        {
+          "name": "meters",
+          "columns": [
+            "sample_id",
+            "site",
+            "day_no",
+            "supply",
+            "demand"
+          ],
+          "types": [
+            "INTEGER",
+            "TEXT",
+            "INTEGER",
+            "INTEGER",
+            "INTEGER"
+          ],
+          "rows": [
+            [
+              14697,
+              "北",
+              2,
+              60,
+              65
+            ]
+          ]
+        }
+      ],
+      "actual_rows": [
+        [
+          14697,
+          125
+        ]
+      ],
+      "expected_rows": [
+        [
+          14697,
+          5
+        ]
+      ],
+      "actual_width": 2,
+      "expected_width": 2
+    }
+  ]
+}

@@ -1,41 +1,17 @@
 """Original, synthetic SQLite exercises; trusted answers stay server-side."""
 
-from dataclasses import dataclass
 from hashlib import sha256
 import random
 
+from course_content.advanced import ADVANCED_TASKS, populate_advanced
+from course_content.sql_schema import Table, Task
+from course_content.practice_sets import EXTRA_TASKS, populate
 
-SCENARIOS = ("sample", "boundary", "empty", "duplicates")
-VERSION = 1
-
-
-@dataclass(frozen=True)
-class Table:
-    name: str
-    columns: tuple[tuple[str, str], ...]
-    constraints: str
-
-    @property
-    def ddl(self) -> str:
-        columns = ", ".join(f'"{name}" {kind}' for name, kind in self.columns)
-        return f'CREATE TABLE "{self.name}" ({columns}, {self.constraints})'
-
-    def view(self, rows: list[list]) -> dict:
-        return {"name": self.name, "columns": [c[0] for c in self.columns],
-                "types": [c[1] for c in self.columns], "rows": [list(row) for row in rows]}
-
-
-@dataclass(frozen=True)
-class Task:
-    id: str
-    title: str
-    topic: str
-    concepts: tuple[str, ...]
-    prompt: str
-    starter_sql: str
-    tables: tuple[Table, ...]
-    reference_sql: str
-    ordered: bool = False
+V2_SCENARIOS = ("sample", "boundary", "empty", "duplicates", "sparse")
+SCENARIOS = (*V2_SCENARIOS, "mixed")
+VERSION = 3
+# Keep the published v1 fixtures stable across catalog additions.
+FIXTURE_SEED_VERSION = 1
 
 
 _CUSTOMERS = Table("customers", (("customer_id", "INTEGER"), ("name", "TEXT")),
@@ -137,6 +113,14 @@ _TASKS = {
 }
 
 
+_EXTRA = {task.id: task for task in EXTRA_TASKS}
+_TASKS.update(_EXTRA)
+V2_TASK_IDS = tuple(_TASKS)
+_ADVANCED = {task.id: task for task in ADVANCED_TASKS}
+_TASKS.update(_ADVANCED)
+TASK_IDS = tuple(_TASKS)
+
+
 def _get_task(task_id: str) -> Task:
     if not isinstance(task_id, str) or task_id not in _TASKS:
         raise ValueError("unknown_task")
@@ -158,7 +142,7 @@ def _validate_dataset_args(scenario: str, seed: int) -> None:
 def _dataset(task_id: str, scenario: str = "sample", seed: int = 0) -> dict:
     task = _get_task(task_id)
     _validate_dataset_args(scenario, seed)
-    rng = random.Random(int.from_bytes(sha256(f"{VERSION}:{task_id}:{seed}".encode()).digest(), "big"))
+    rng = random.Random(int.from_bytes(sha256(f"{FIXTURE_SEED_VERSION}:{task_id}:{seed}".encode()).digest(), "big"))
     rows: dict[str, list[list]] = {table.name: [] for table in task.tables}
 
     def fill(name: str, values: list[tuple]) -> None:
@@ -168,7 +152,59 @@ def _dataset(task_id: str, scenario: str = "sample", seed: int = 0) -> dict:
     high = rng.randint(130, 230)
     repeats = rng.randint(4, 8)
     if scenario != "empty":
-        if task_id == "filter_paid":
+        if task_id in _ADVANCED:
+            populate_advanced(task, scenario, fill, rows, rng)
+        elif task_id in _EXTRA:
+            populate(task, scenario, fill, rows, rng)
+        elif scenario == "mixed":
+            # Combine edge cases that isolated sample/boundary/sparse data miss.
+            if task_id == "order_top":
+                # At the LIMIT boundary a genuine zero must outrank NULL even
+                # when NULL would win a tie by id.
+                keys = sorted(rng.sample(range(10, 100000), repeats + 3))
+                scores = [None, 0, 0, 100, rng.randrange(1, 101)] + [None] * (len(keys) - 5)
+                rows["products"] = [[k, "同名", v] for k, v in zip(keys, scores, strict=True)]
+            elif task_id == "filter_paid":
+                fill("orders", [(s, n) for s in ("paid", "pending", "cancelled")
+                                for n in (0, 99, 100, 101, rng.randint(240, 2000))])
+            elif task_id == "null_contacts":
+                fill("customers", [("同名", e, p) for e in (None, "", " ")
+                                   for p in (None, "", "0")] + [("同名", None, None)] * repeats)
+            elif task_id == "distinct_cities":
+                fill("customers", [(s,) for s in ("A", "a", " A ", " ", "", None, "0")] * repeats)
+            elif task_id == "group_counts":
+                fill("visits", [(x,) for x in ("", None, "0", " ", "NULL", "直访")]
+                     + [(rng.choice(("", None, "直访")),) for _ in range(repeats)])
+            elif task_id == "having_totals":
+                fill("pledges", [("A", 50), ("A", None), ("A", 50), ("a", 101),
+                                 ("", 0), ("", 101), ("B", None)] + [("C", 26)] * repeats)
+            elif task_id == "sum_totals":
+                fill("line_items", [(None,), (0,), (1,), (high,)] + [(2**32,)] * repeats)
+            else:
+                fill("customers", [("同名",), ("同名",), ("另名",), ("无订单",), ("同名",)])
+                a, b, c, _, d = [row[0] for row in rows["customers"]]
+                fill("orders", [(a, "paid", 0), (a, "cancelled", high), (b, "paid", 0),
+                                (c, "pending", 0), (d, "cancelled", 0)]
+                     + [(a, "paid", 0)] * repeats + [(b, "pending", high)] * rng.randint(1, 4))
+        elif scenario == "sparse":
+            if task_id == "filter_paid":
+                fill("orders", [("cancelled", 100), ("paid", 0)])
+            elif task_id == "null_contacts":
+                fill("customers", [("空号", None, ""), ("无邮箱", "", None)])
+            elif task_id == "distinct_cities":
+                fill("customers", [(None,)])
+            elif task_id == "group_counts":
+                fill("visits", [(None,)])
+            elif task_id == "having_totals":
+                fill("pledges", [("微光", 100), ("微光", None)])
+            elif task_id in ("inner_join_orders", "left_join_counts", "left_join_filter"):
+                fill("customers", [("无订单",)])
+            elif task_id == "sum_totals":
+                fill("line_items", [(0,), (None,)] + [(0,)] * (seed % 3))
+            elif task_id == "order_top":
+                scores = [100, 80, None] if seed % 2 == 0 else [None, None]
+                fill("products", [(f"新品{i}", score) for i, score in enumerate(scores)])
+        elif task_id == "filter_paid":
             values = {
                 "sample": [("paid", high), ("pending", high), ("paid", rng.randint(1, 90))],
                 "boundary": [("paid", 99), ("paid", 100), ("paid", 101), ("paid", 0),

@@ -4,6 +4,7 @@ No application modules, credentials, databases or user-defined SQLite extensions
 are loaded. This is defense in depth, not a native-code/OS security sandbox.
 """
 
+from collections import Counter
 import json
 import math
 import os
@@ -77,7 +78,7 @@ def _restrict_resources() -> None:
     threading.Thread(target=watchdog, daemon=True).start()
 
 
-def _validate_sql(sql: str, allowed_tables: list[str]) -> None:
+def _validate_sql(sql: str, allowed_tables: list[str]) -> list[str]:
     # SQLGlot is imported only in the restricted process, never in the API.
     import sqlglot
     from sqlglot import exp
@@ -91,6 +92,9 @@ def _validate_sql(sql: str, allowed_tables: list[str]) -> None:
         tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(sql)
         if not tokens or len(tokens) > MAX_TOKENS:
             raise Rejected("query_too_complex")
+        if tokens[0].text.upper() in {"DELETE", "DROP", "UPDATE", "INSERT", "CREATE", "ALTER",
+                                     "REPLACE", "ATTACH", "DETACH", "PRAGMA", "VACUUM", "REINDEX"}:
+            raise Rejected("unsafe_operation")
         nesting = 0
         for index, token in enumerate(tokens):
             if token.token_type == TokenType.SEMICOLON and index != len(tokens) - 1:
@@ -127,6 +131,7 @@ def _validate_sql(sql: str, allowed_tables: list[str]) -> None:
         exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max, exp.Coalesce, exp.Nullif,
         exp.Abs, exp.Round, exp.Lower, exp.Upper, exp.Length,
     }
+    features = set()
     table_names = {name.lower() for name in allowed_tables}
     stack = [(statements[0], 0)]
     nodes = joins = selects = 0
@@ -147,7 +152,14 @@ def _validate_sql(sql: str, allowed_tables: list[str]) -> None:
                 raise Rejected("table_not_allowed")
         if isinstance(node, exp.Column) and (node.db or node.catalog):
             raise Rejected("table_not_allowed")
+        if isinstance(node, exp.Group):
+            features.add("group_by")
+        if isinstance(node, exp.Having):
+            features.add("having")
+        if isinstance(node, exp.Distinct):
+            features.add("distinct")
         if isinstance(node, exp.Join):
+            features.add("left_join" if node.side.upper() == "LEFT" else "join")
             joins += 1
             if (joins > MAX_JOINS or node.side.upper() not in ("", "LEFT")
                     or node.kind.upper() not in ("", "INNER", "OUTER", "CROSS")
@@ -155,6 +167,12 @@ def _validate_sql(sql: str, allowed_tables: list[str]) -> None:
                 raise Rejected("join_not_allowed")
         if isinstance(node, exp.Select):
             selects += 1
+            # The inner SELECT must actually read a relation. Comments,
+            # literals and EXISTS(SELECT 1) do not satisfy this requirement.
+            if depth and node.args.get("from_") is not None:
+                features.add("subquery")
+            if not depth and node.args.get("order") is not None:
+                features.add("order_by")
             if selects > MAX_SELECTS or len(node.expressions) > 32:
                 raise Rejected("query_too_complex")
         if isinstance(node, (exp.Limit, exp.Offset)):
@@ -167,6 +185,7 @@ def _validate_sql(sql: str, allowed_tables: list[str]) -> None:
             if node.this.value not in {"INT", "BIGINT", "FLOAT", "DOUBLE", "TEXT", "VARCHAR", "DECIMAL"}:
                 raise Rejected("unsupported_sql")
         stack.extend((child, depth + 1) for child in node.iter_expressions())
+    return sorted(features)
 
 
 def _sqlite_error_code(error: sqlite3.Error) -> str:
@@ -192,11 +211,13 @@ def _sqlite_error_code(error: sqlite3.Error) -> str:
 
 def _query(payload: dict) -> dict:
     tables = payload["tables"]
+    inspecting = payload.get("mode") == "inspect"
+    prefix = "EXPLAIN " if inspecting else ""
     allowed_tables = {table["name"].lower() for table in tables}
     with sqlite3.connect(":memory:", isolation_level=None) as db:
         # Set SQLite's own allocation/compilation limits before loading data.
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_RESULT_BYTES)
-        db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_BYTES)
+        db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_BYTES + len(prefix))
         db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 64)
         db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, MAX_DEPTH + 8)
         db.setlimit(sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 1)
@@ -246,7 +267,11 @@ def _query(payload: dict) -> dict:
 
         db.set_progress_handler(progress, 1000)
         try:
-            cursor = db.execute(payload["sql"])
+            # SQLGlot accepts some incomplete SELECT lists. Ask SQLite to
+            # compile against the empty task schema without running the SELECT.
+            cursor = db.execute(prefix + payload["sql"])
+            if inspecting:
+                return {"status": "ok", "error": None}
             columns = [column[0] for column in cursor.description]
             rows = []
             size = len(json.dumps(columns, ensure_ascii=True).encode("utf-8"))
@@ -277,6 +302,17 @@ def _failure(status: str, code: str) -> dict:
     return {"status": status, "columns": [], "rows": [], "row_count": 0, "error": code}
 
 
+def _same_result(actual: dict, expected: dict, ordered: bool) -> bool:
+    if len(actual["columns"]) != len(expected["columns"]):
+        return False
+    # Column aliases are immaterial. Python preserves None vs 0/empty text,
+    # while SQLite INTEGER and equal REAL values compare numerically alike.
+    # Counter is intentional: set comparison would silently drop duplicates.
+    left = [tuple(row) for row in actual["rows"]]
+    right = [tuple(row) for row in expected["rows"]]
+    return left == right if ordered else Counter(left) == Counter(right)
+
+
 def main() -> None:
     mode = None
     try:
@@ -289,8 +325,43 @@ def main() -> None:
             raise Rejected("request_too_large")
         payload = json.loads(raw)
         mode = payload["mode"]
-        _validate_sql(payload["sql"], payload["allowed_tables"])
-        result = {"valid": True, "error": None} if mode == "inspect" else _query(payload)
+        features = _validate_sql(payload["sql"], payload["allowed_tables"])
+        if mode in ("audit", "verify"):
+            # A completed non-final fixture gets a newline-terminated frame.
+            # The last response has no newline and needs a clean process exit.
+            # A watchdog exit can thus never turn a partial check into a pass.
+            fixtures = payload["fixtures"]
+            verify = mode == "verify"
+            if not 1 <= len(fixtures) <= (5 if verify else 18):
+                raise Rejected("invalid_fixture_count")
+            if verify and len(payload["expected"]) != len(fixtures):
+                raise Rejected("invalid_fixture_count")
+            size = 0
+            for index, tables in enumerate(fixtures):
+                item = _query({**payload, "tables": tables})
+                if verify:
+                    # Never send matching rows or the reference SQL back.
+                    expected = payload["expected"][index]
+                    if item["status"] != "ok" or not _same_result(item, expected, payload["ordered"]):
+                        result = {"features": features, "matched": index, "terminal": item}
+                        break
+                    result = {"features": features, "matched": index + 1, "terminal": None}
+                else:
+                    size += len(json.dumps(item, ensure_ascii=True, allow_nan=False))
+                    if size > MAX_RESULT_BYTES:
+                        raise Rejected("audit_output_limit")
+                    result = {"features": features, "results": [item]}
+                if index + 1 < len(fixtures):
+                    print(json.dumps(result, ensure_ascii=True, allow_nan=False), flush=True)
+        elif mode == "inspect":
+            prepared = _query(payload)
+            result = {"valid": prepared["status"] == "ok", "error": prepared["error"]}
+        elif mode == "query":
+            result = _query(payload)
+            if payload.get("report_features") and result.get("status") == "ok":
+                result["features"] = features
+        else:
+            raise Rejected("invalid_mode")
     except Rejected as exc:
         result = ({"valid": False, "error": str(exc)} if mode == "inspect"
                   else _failure("rejected", str(exc)))

@@ -14,6 +14,11 @@ from api.catalog import Catalog, DEFAULT_CATALOG
 from course_content.diagnosis_cards import CARDS
 from course_content.sql_fixtures import FIXTURES
 from evals.diagnosis_cases import AGGREGATE_OVERRIDES, CASES
+from evals.extended_cases import diagnosis_cases, stress_diagnosis
+
+EXTRA, EXTRA_OVERRIDES = diagnosis_cases()
+STRESS, STRESS_OVERRIDES = stress_diagnosis()
+ALL_CASES = CASES + EXTRA + STRESS
 from tutor.agent import TutorAgent
 from tutor.diagnosis import Diagnosis
 from tutor.provider import ChatModel, measure_calls
@@ -42,7 +47,7 @@ def assess(report: dict, expected: list[str], topic: str, case_id: str) -> dict:
             if topic == "join":
                 query_matches = before["query_id"] == "join_on" and after["query_id"] == "join_where"
             else:
-                query_id, min_count = AGGREGATE_OVERRIDES.get(case_id, ("having_gt", 1))
+                query_id, min_count = AGGREGATE_OVERRIDES.get(case_id, EXTRA_OVERRIDES.get(case_id, STRESS_OVERRIDES.get(case_id, ("having_gt", 1))))
                 query_matches = (before["query_id"] == "group_counts" and after["query_id"] == query_id
                                  and after["parameters"] == {"min_count": min_count})
     verified = bool(consistent and query_matches and comparison["removed_keys"] == expected)
@@ -116,7 +121,7 @@ def summarize(rows: list[dict]) -> dict:
 
 
 def reassess(report: dict) -> dict:
-    cases = {case_id: (fixture_id, question, expected) for case_id, fixture_id, question, expected in CASES}
+    cases = {case_id: (fixture_id, question, expected) for case_id, fixture_id, question, expected in ALL_CASES}
     for row in report["runs"]:
         case_id = row["case_id"]
         fixture_id, question, expected = cases[case_id]
@@ -128,7 +133,9 @@ def reassess(report: dict) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cases", nargs="+", choices=[row[0] for row in CASES])
+    parser.add_argument("--extended", action="store_true")
+    parser.add_argument("--v3", action="store_true", help="Include disjoint stress fixtures.")
+    parser.add_argument("--cases", nargs="+", choices=[row[0] for row in ALL_CASES])
     parser.add_argument("--strategies", nargs="+", choices=["legacy", "single", "parallel", "evidence_first"],
                         default=["legacy", "single", "parallel"])
     parser.add_argument("--output", type=Path, required=True)
@@ -146,8 +153,13 @@ def main() -> None:
                               os.environ.get("QUERYSTEP_LLM_API_KEY"),
                               allow_insecure_http=os.environ.get("QUERYSTEP_LLM_ALLOW_INSECURE_HTTP") == "1")
         try:
-            cases = [row for row in CASES if not args.cases or row[0] in args.cases]
+            pool = ALL_CASES if args.v3 or args.cases else CASES + EXTRA if args.extended else CASES
+            cases = [row for row in pool if not args.cases or row[0] in args.cases]
             report = asyncio.run(evaluate(model, cases, list(dict.fromkeys(args.strategies)), args.concurrency))
+            if any(row in EXTRA for row in cases):
+                report["suite"] = "synthetic-sql-v2"
+            if any(row in STRESS for row in cases):
+                report["suite"] = "synthetic-sql-v3"
         finally:
             if model:
                 model.close()

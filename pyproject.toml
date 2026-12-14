@@ -21,6 +21,7 @@ include = ["api*", "data_pipeline*", "evals*", "kt*", "tutor*", "course_content*
 
 [tool.setuptools.package-data]
 course_content = ["catalog.json", "knowledge/*.md"]
+evals = ["*_cases.json", "review_form.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

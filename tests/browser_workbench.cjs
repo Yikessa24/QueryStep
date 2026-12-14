@@ -12,7 +12,7 @@ const tables = [
   { name: "enrolments", columns: ["id", "course_id"], types: ["INTEGER", "INTEGER"], rows: [[11, 1], [12, 1]] },
 ];
 const taskIds = ["select_basics", "filter_rows", "left_join_counts", "group_counts", "having_groups", "null_values", "distinct_rows", "subquery_exists", "union_rows", "ordered_rows"];
-const tasks = taskIds.map((id, index) => ({ id, title: id === "left_join_counts" ? "统计每门课程的选课人数" : `实作任务 ${index + 1}`, topic: "join", concepts: ["LEFT JOIN", "COUNT", "NULL"], prompt: "列出每门课程及其选课人数。没有选课记录的课程也要保留，人数为 0。", starter_sql: "SELECT c.id, COUNT(e.id) FROM courses c LEFT JOIN enrolments e ON c.id = e.course_id GROUP BY c.id;", dialect: "sqlite", version: 1, tables, ordered: false }));
+const tasks = taskIds.map((id, index) => ({ id, title: id === "left_join_counts" ? "统计每门课程的选课人数" : `实作任务 ${index + 1}`, topic: id === "group_counts" ? "aggregate" : "join", concepts: ["LEFT JOIN", "COUNT", "NULL"], prompt: "列出每门课程及其选课人数。没有选课记录的课程也要保留，人数为 0。", starter_sql: "SELECT c.id, COUNT(e.id) FROM courses c LEFT JOIN enrolments e ON c.id = e.course_id GROUP BY c.id;", dialect: "sqlite", version: 1, tables, ordered: id === "ordered_rows" }));
 const wrongSQL = "SELECT c.id, COUNT(*) FROM courses c LEFT JOIN enrolments e ON c.id = e.course_id GROUP BY c.id;";
 const rightSQL = tasks[2].starter_sql;
 const query = (rows = [[1, 2], [2, 0]]) => ({ status: "ok", columns: ["id", "n"], rows, row_count: rows.length, error: null, elapsed_ms: 7, fingerprint: "mock", scenario: "boundary", seed: 17 });
@@ -35,7 +35,7 @@ function resultFor(run) {
       { id: "e5", tool: "inspect_student_sql", data: { valid: false, error: "unknown_column" } },
       { kind: "unknown", data: { reference_sql: hiddenReference, payload: "x".repeat(10000) } },
     ],
-    metrics: { model: "test-model", workflow_version: "workbench-coach-v1", prompt_version: "workbench-plan-v1", tool_version: "workbench-readonly-v1", task_version: "1", service_version: "test-service", attempt_elapsed_ms: 123, elapsed_ms: 456, provider_calls_this_attempt: 1, model_calls: 2, tool_calls: 4, usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 }, usage_this_attempt: { prompt_tokens: null, completion_tokens: null, total_tokens: null }, cost: null, model_records: [{ private_debug: hiddenReference }], private_debug: hiddenReference },
+    metrics: { model: "test-model", model_context_use: "boundary", context_use: "none", context_policy: "no_history", workflow_version: "workbench-coach-v1", prompt_version: "workbench-plan-v1", tool_version: "workbench-readonly-v1", task_version: "1", service_version: "test-service", attempt_elapsed_ms: 123, elapsed_ms: 456, provider_calls_this_attempt: 1, model_calls: 2, tool_calls: 4, usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 }, usage_this_attempt: { prompt_tokens: null, completion_tokens: null, total_tokens: null }, cost: null, model_records: [{ private_debug: hiddenReference }], private_debug: hiddenReference },
     learning_context: { recent_independent_attempts: [{ sequence: 1, topic: "join", correct: false, private_debug: hiddenReference }], epikt: { available: true, model_version: "epikt-test", snapshot_history_version: 2, current_history_version: 3, candidates: [{ item_id: 75, topic: "join", predicted_correct_probability: 0.625, private_debug: hiddenReference }] }, confirmed_notes: [{ id: "note", version: 2, summary: `先检查未匹配客户。${malicious}`, private_debug: hiddenReference }], practice_activity: [{ action: "check", status: "mismatch", assisted: false }], private_debug: hiddenReference },
   };
 }
@@ -49,7 +49,7 @@ async function waitFor(checkFn, message = "Condition timed out") {
 }
 function release(state, key) { assert.equal(typeof state[key], "function", `Missing ${key}`); state[key](); state[key] = null; }
 async function fixtures(context, { formal = false, coachAvailable = true } = {}) {
-  const formalQuestion = { status: "ready", decision_id: "formal-1", source: "rule", reason: "cold_start", item: { id: 75, title: "Q3-19", topic: "aggregate", level: 2, prompt: "How many groups?", options: ["1", "2", "3", "4"] } };
+  const formalQuestion = { status: "ready", decision_id: "formal-1", source: "rule", reason: "cold_start", item: { id: 75, title: "Q3-19", topic: "聚合与分组", topic_id: "aggregate", level: 2, prompt: "How many groups?", options: ["1", "2", "3", "4"] } };
   const formalFeedback = { decision_id: "formal-1", event_seq: 1, correct: false, selected_option: 1, template_hint: "先观察分组。" };
   const state = { started: formal, sessionCalls: 0, nextCalls: 0, calls: [], unexpected: [], failList: 0, failSession: 0, failDetail: "", holdDetail: "", releaseDetail: null, failSave: 0, holdSave: false, releaseSave: null, saves: [], drafts: Object.fromEntries(tasks.map((task) => [task.id, { sql: "", version: 0 }])), runs: [], byKey: new Map(), posts: [], failPost: 0, holdPost: false, releasePost: null, nextStatus: "queued", autoComplete: true, failPoll: 0, pollCalls: 0, holdPoll: false, releasePoll: null, denyResume: false, failCancel: 0, formalQuestion, formalFeedback };
   await context.route("**/api/**", async (route) => {
@@ -153,9 +153,11 @@ async function mockWorkbench(browser) {
     await editor(page).waitFor();
     assert.equal(state.sessionCalls, 1); assert.equal(state.nextCalls, 0);
     assert.equal(await page.getByLabel("选择实作任务").inputValue(), "left_join_counts");
-    assert.deepEqual(await page.getByLabel("选择实作任务").locator("option").evaluateAll((nodes) => nodes.map((node) => node.value)), taskIds);
+    assert.deepEqual(await page.getByLabel("选择实作任务").locator("option").evaluateAll((nodes) => nodes.map((node) => node.value).sort()), [...taskIds].sort());
     for (const name of ["运行 SQL", "提交验证", "请教实验教练"]) assert.equal(await page.getByRole("button", { name, exact: true }).isDisabled(), true);
-    assert.equal(await editor(page).getAttribute("maxlength"), "6000"); assert.equal(await coachInput(page).getAttribute("maxlength"), "500");
+    await editor(page).fill("x".repeat(6001));
+    assert.equal(await editor(page).inputValue(), "");
+    assert.equal(await coachInput(page).getAttribute("maxlength"), "500");
     assert.equal(await page.locator(".sql-wb img").count(), 0);
 
     // A delayed save must not replace newer editing, and saves use successive versions.
@@ -247,6 +249,9 @@ async function mockWorkbench(browser) {
       await page.locator(`${selector} > summary`).click();
     }
     await page.getByText("test-model", { exact: true }).waitFor();
+    await page.locator(".sql-wb-metrics").getByText("未采用学习上下文", { exact: true }).waitFor();
+    await page.locator(".sql-wb-metrics").getByText("边界条件验证", { exact: true }).waitFor();
+    await page.locator(".sql-wb-metrics").getByText("缺少可用历史", { exact: true }).waitFor();
     await page.getByText("仅保留证据（降级）", { exact: true }).waitFor();
     await page.getByText("输入 100 / 输出 20 / 合计 120", { exact: true }).waitFor();
     await page.getByText("输入 未知 / 输出 未知 / 合计 未知", { exact: true }).waitFor();
@@ -338,15 +343,10 @@ async function mockPresentation(browser) {
   const state = await fixtures(context); const page = await context.newPage(); const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const show = async (result) => { state.resultOverride = result; state.nextStatus = "completed"; await runAndWait(page); };
-  const labels = {
-    invalid_sql: "SQL 内容无效，请检查输入。", single_select_required: "只允许一条 SELECT 查询。", unsupported_sql: "暂不支持此 SQL 写法。",
-    unknown_column: "找不到所用列，请核对表结构。", unknown_table: "找不到所用表，请核对表名。", ambiguous_column: "列名有歧义，请补充表名或别名。",
-    syntax_error: "SQL 语法错误，请检查语句。", invalid_aggregate: "聚合用法无效，请检查分组与聚合表达式。", query_error: "查询执行失败，请检查语句。",
-    query_too_complex: "查询过于复杂，请简化后重试。", query_not_allowed: "此查询操作不被允许，仅支持只读查询。", table_not_allowed: "只能查询当前任务允许的表。",
-    query_timeout: "查询超过执行时限，请简化后重试。", query_cancelled: "查询已取消，输入仍保留。", sql_too_large: "SQL 超过长度限制，请缩短后重试。",
-    result_limit_exceeded: "结果超过大小限制，请减少返回内容。", memory_limit_exceeded: "查询超过内存限制，请简化后重试。", worker_error: "查询执行进程异常，请重试。",
-    sandbox_unavailable: "安全执行环境暂不可用，请稍后重试。", sql_parser_unavailable: "SQL 解析服务暂不可用，请稍后重试。",
-  };
+  const labels = require("../web/src/sqlEngineErrors.json");
+  for (const code of ["join_not_allowed", "limit_not_allowed", "literal_too_large", "invalid_identifier", "request_too_large", "reference_execution_failed"]) {
+    assert.match(labels[code], /[一-龥]/);
+  }
   try {
     await page.goto(base); await enter(page); await editor(page).fill(rightSQL);
     for (const [code, label] of Object.entries(labels)) {
@@ -357,6 +357,21 @@ async function mockPresentation(browser) {
       await page.getByText(label, { exact: true }).waitFor();
       assert.equal(await page.getByText(code, { exact: true }).count(), 0);
     }
+    await show({ kind: "run", query: { ...query([]), status: "error", error: "future_engine_code" } });
+    await page.getByText("本次查询未能完成，请检查输入或稍后重试。", { exact: true }).waitFor();
+    await show({ kind: "coach", text: '当前 SQL 未通过有效性检查："join_not_allowed"。请先检查该错误，再验证结果。',
+      evidence: [{ tool: "inspect_student_sql", data: { valid: false, error: "join_not_allowed" } }] });
+    await page.getByText("查看实验依据", { exact: true }).click();
+    assert.equal(await page.locator(".sql-wb-result").getByText(labels.join_not_allowed).count(), 2);
+    assert.doesNotMatch(await page.locator(".sql-wb-result").textContent(), /join_not_allowed/);
+    await show({ kind: "coach", text: 'sample（seed=0） 执行未成功："limit_not_allowed"；没有可用于判定正确性的结果。',
+      citations: [
+        { id: "e1.c1", title: "旧版课程引用", url: "", quote: "旧版摘录仍可查看。" },
+        { id: "e2.c1", title: "新版课程引用", url: "", text: "新版摘录优先展示。", quote: "已替换的旧摘录。" },
+      ] });
+    await page.getByText(labels.limit_not_allowed).waitFor();
+    assert.doesNotMatch(await page.locator(".sql-wb-result").textContent(), /limit_not_allowed/);
+    assert.deepEqual(await page.locator('[aria-label="课程引用"] p').allTextContents(), ["旧版摘录仍可查看。", "新版摘录优先展示。"]);
     const unknown = `${malicious}${"x".repeat(1000)}`;
     await show({ kind: "run", query: { ...query([]), status: "error", error: unknown } });
     assert.equal((await page.locator(".sql-wb-query .sql-wb-warning").textContent()).length, 401);
@@ -369,6 +384,20 @@ async function mockPresentation(browser) {
     await show({ kind: "check", check: mismatch });
     await page.getByText(/列值按位置比较，忽略列名与别名/).waitFor();
     assert.equal(await page.getByText(/结果列名或列顺序不同|结果列数不同/).count(), 0);
+    const changes = page.locator('[aria-label="差异说明"]');
+    assert.match(await changes.textContent(), /\(2, 1\) 在你的结果中出现 1 次，预期 0 次/);
+    const compare = async (rows, wanted) => {
+      const changed = check(false);
+      changed.counterexample.actual = query(rows);
+      changed.counterexample.expected = query(wanted);
+      await show({ kind: "check", check: changed });
+      return changes.textContent();
+    };
+    assert.match(await compare([[2, 0], [1, 1], [2, 0]], [[1, 1], [2, 0]]), /出现 2 次，预期 1 次/);
+    assert.match(await compare([[1, null]], [[1, ""]]), /NULL.*""/);
+    assert.match(await compare([["2", 0]], [[2, 0]]), /"2".*预期 0 次/);
+    assert.match(await compare([], [[1, 0]]), /出现 0 次，预期 1 次/);
+    assert.match(await compare([[1, Number.MAX_SAFE_INTEGER+1]], [[1, 0]]), /精确整数范围/);
     mismatch.counterexample.actual.columns = ["customer"];
     mismatch.counterexample.actual.rows = [[1], [2]];
     await show({ kind: "check", check: mismatch });
@@ -395,7 +424,13 @@ async function mockPresentation(browser) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.equal(await page.locator("#sql-workspace").evaluate((node) => node.scrollWidth <= node.clientWidth + 1), true);
     assert.deepEqual(errors, []); assert.deepEqual(state.unexpected, []);
-    console.log("Mock presentation: all 20 engine codes in query/check, escaped bounded unknowns, positional grading, typed/bounded evidence, metrics, stale/unavailable/empty predictions and expanded 320px containment passed.");
+    await page.setViewportSize({ width: 1240, height: 920 });
+    await page.getByLabel("选择实作任务").selectOption("ordered_rows");
+    await editor(page).fill(rightSQL);
+    assert.match(await compare([[2, 0], [1, 1]], [[1, 1], [2, 0]]), /只有顺序不同。第 1 行最先不同/);
+    assert.match(await compare([[2, 0]], [[2, 0], [1, 1]]), /第 2 行最先不同.*无此行/);
+    assert.deepEqual(errors, []); assert.deepEqual(state.unexpected, []);
+    console.log("Mock presentation: all " + Object.keys(labels).length + " engine codes in query/check, escaped bounded unknowns, positional grading, typed/bounded evidence, metrics, stale/unavailable/empty predictions and expanded 320px containment passed.");
   } finally { await context.close(); }
 }
 
@@ -405,7 +440,13 @@ async function mockFormalState(browser) {
   try {
     await page.goto(base); await page.getByText("之前的辅导内容", { exact: true }).waitFor();
     await page.getByRole("textbox", { name: "你的问题", exact: true }).fill("正式练习尚未发出的提问");
-    await enter(page); await editor(page).fill(rightSQL); await runAndWait(page, "提交验证");
+    await page.getByRole("button", { name: "去 SQL 实作验证", exact: true }).click();
+    await editor(page).waitFor();
+    assert.equal(await page.getByLabel("选择实作任务").inputValue(), "group_counts");
+    await editor(page).fill("SELECT 1 /*" + "中".repeat(2750) + "*/");
+    await page.getByText(/超过 8192 字节的提交上限/).waitFor();
+    assert.equal(await page.getByRole("button", { name: "运行 SQL", exact: true }).isDisabled(), true);
+    await editor(page).fill(rightSQL); await runAndWait(page, "提交验证");
     assert.equal(state.sessionCalls, 0); assert.equal(state.nextCalls, 0);
     await page.getByRole("button", { name: "练习工作台", exact: true }).click();
     assert.equal(await page.getByRole("textbox", { name: "你的问题", exact: true }).inputValue(), "正式练习尚未发出的提问");
@@ -444,7 +485,7 @@ async function realWorkbench(browser) {
     const request = route.request(); const url = new URL(request.url()); const method = request.method();
     const allowedWrite = (method === "POST" && url.pathname === "/api/session" && !url.search)
       || (method === "PUT" && /^\/api\/sql\/tasks\/[^/]+\/draft$/.test(url.pathname))
-      || (method === "POST" && /^\/api\/sql\/(tasks\/[^/]+\/runs|runs\/[^/]+\/cancel)$/.test(url.pathname));
+      || (method === "POST" && /^\/api\/sql\/(tasks\/[^/]+\/(runs|skip)|runs\/[^/]+\/cancel)$/.test(url.pathname));
     if (url.origin !== base || url.pathname === "/api/practice/next" || (!["GET", "HEAD"].includes(method) && !allowedWrite)) {
       blocked.push(`${method} ${url.origin}${url.pathname}`); return route.abort();
     }
@@ -464,7 +505,7 @@ async function realWorkbench(browser) {
   try {
     await page.goto(base); await enter(page); await editor(page).waitFor();
     await page.getByLabel("选择实作任务").selectOption("left_join_counts");
-    assert.equal(await page.getByLabel("选择实作任务").locator("option").count(), 10);
+    assert.equal(await page.getByLabel("选择实作任务").locator("option").count(), 84);
     const detail = await get("/api/sql/tasks/left_join_counts"); assert.equal(detail.task.dialect, "sqlite");
     assert.deepEqual(detail.task.tables.map((table) => table.name), ["customers", "orders"]);
     const initialProgress = await get("/api/practice/progress");
@@ -493,8 +534,8 @@ async function realWorkbench(browser) {
     await editor(page).fill(correct);
     const passed = await completed("提交验证");
     assert.equal(passed.result.check.status, "passed"); assert.equal(passed.result.check.passed, true);
-    assert.equal(passed.result.check.checked, 4); assert.equal(passed.result.check.total, 4);
-    await page.getByText("已检查 4 / 4 组数据", { exact: true }).waitFor();
+    assert.equal(passed.result.check.checked, 6); assert.equal(passed.result.check.total, 6);
+    await page.getByText("已检查 6 / 6 组数据", { exact: true }).waitFor();
 
     for (const sql of ["SELECT FROM customers;", "ATTACH DATABASE ':memory:' AS extra;"]) {
       await editor(page).fill(sql); const rejected = await completed("运行 SQL");
@@ -544,9 +585,63 @@ async function realWorkbench(browser) {
     for (const selector of [".sql-wb-metrics", ".sql-wb-learning"]) await page.locator(`${selector} > summary`).click();
     assert.equal(await page.getByRole("complementary", { name: "实验教练", exact: true }).evaluate((node) => node.scrollWidth <= node.clientWidth + 1), true);
     const composer = await page.locator(".sql-wb-composer").boundingBox(); assert.ok(composer.x >= 0 && composer.x + composer.width <= 321);
-    const screenshot = require("node:path").resolve(__dirname, "../artifacts/workbench-real-mobile320.png");
+    const screenshot = process.env.QUERYSTEP_TEST_SCREENSHOT || require("node:path").resolve(__dirname, "../artifacts/workbench-real-mobile320.png");
     await page.screenshot({ path: screenshot, fullPage: true });
     await page.getByRole("button", { name: "返回实作练习" }).click(); assert.equal(await editor(page).inputValue(), correct);
+
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.getByLabel("选择实作任务").selectOption("both_terms");
+    const alternate = "  SELECT course_id FROM exams GROUP BY course_id HAVING COUNT(DISTINCT term)=2  ";
+    await editor(page).fill(alternate); await saveDone(page);
+    const method = await completed("提交验证");
+    assert.equal(method.result.assessment.verdict, "requirement_mismatch");
+    assert.equal(method.result.assessment.semantic, "matched");
+    assert.equal(method.result.assessment.method, "unmet");
+    await page.getByText("结果一致，解题方法待调整", { exact: true }).waitFor();
+    await page.getByText("作答记录与原始输入", { exact: true }).click();
+    await page.getByText(/第 1 次 · 提交验证/).first().waitFor();
+    const records = await get("/api/sql/tasks/both_terms/submissions");
+    assert.equal(records.items[0].raw_sql, alternate);
+    assert.equal(records.items[0].normalized_sql, alternate.trim());
+    await page.getByRole("button", { name: "标记未作答", exact: true }).click();
+    await page.getByText("已记录为未作答，草稿保持不变。", { exact: true }).waitFor();
+    assert.equal((await get("/api/sql/tasks/both_terms/submissions")).items[0].verdict, "unanswered");
+    assert.equal(await editor(page).inputValue(), alternate);
+    await coachInput(page).fill("我改好了，再验证一次");
+    const routed = await completed("请教实验教练");
+    assert.equal(routed.result.metrics.route, "revision");
+    assert.equal(routed.result.assessment.verdict, "requirement_mismatch");
+    assert.equal(routed.result.metrics.provider_calls_this_attempt, 0);
+    await page.locator(".sql-wb-metrics > summary").click();
+    await page.getByText("直接处理（未调用模型）", { exact: true }).waitFor();
+    await page.getByText("修改后验证", { exact: true }).waitFor();
+    assert.deepEqual(await get("/api/practice/progress"), initialProgress);
+    console.log("Real ledger, raw spaces, skipped answer, method mismatch and model-free recheck passed.");
+
+    await page.getByLabel("选择实作任务").selectOption("left_join_counts");
+    const using = correct.replace("ON c.customer_id = o.customer_id", "USING (customer_id)");
+    await editor(page).fill(using);
+    const withUsing = await completed("提交验证");
+    assert.equal(withUsing.result.check.passed, true);
+    assert.equal(withUsing.result.check.checked, 6);
+    await editor(page).fill(using.replace("LEFT JOIN", "RIGHT JOIN"));
+    await coachInput(page).fill("只检查语法");
+    const refused = await completed("请教实验教练");
+    assert.equal(refused.result.evidence[0].data.error, "join_not_allowed");
+    assert.equal(await selectedRun(page).locator(".sql-wb-result").count(), 1);
+    const rendered = await selectedRun(page).locator(".sql-wb-result").textContent();
+    assert.match(rendered, /暂不支持.*RIGHT.*USING/);
+    assert.doesNotMatch(rendered, /join_not_allowed/);
+    await coachInput(page).fill("什么是 LEFT JOIN？");
+    const definition = await completed("请教实验教练");
+    assert.equal(definition.result.metrics.route, "definition");
+    assert.equal(await selectedRun(page).locator(".sql-wb-result").count(), 1);
+    assert.doesNotMatch(await selectedRun(page).textContent(), /当前 SQL 未通过有效性检查/);
+    assert.equal(definition.result.citations[0].text, definition.result.text);
+    assert.equal(await selectedRun(page).locator('[aria-label="课程引用"] p').textContent(), definition.result.text);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.deepEqual(await get("/api/practice/progress"), initialProgress);
+    console.log("Real JOIN USING, localized RIGHT JOIN refusal and direct definition excerpt passed.");
 
     const expectedCorpus = process.env.QUERYSTEP_TEST_EXPECT_COURSE_CORPUS;
     if (expectedCorpus) {
@@ -572,7 +667,7 @@ async function realWorkbench(browser) {
 
     assert.equal(requests.filter((value) => /practice\/(next|answer)/.test(value)).length, 0);
     assert.deepEqual(blocked, []); assert.deepEqual(errors, []);
-    console.log("Real isolated workbench: COUNT(*) runs but mismatches 0/1; COUNT(order_id) passes 4 scenes; malformed/ATTACH rejection, one truthful coach outcome, real cancellation, persistence, no formal question/count, and 320px containment passed.");
+    console.log("Real isolated workbench: COUNT(*) runs but mismatches 0/1; COUNT(order_id) passes 6 scenes; malformed/ATTACH rejection, one truthful coach outcome, real cancellation, persistence, no formal question/count, and 320px containment passed.");
     console.log("Real run metrics:", JSON.stringify(metrics)); console.log("Real mobile screenshot:", screenshot);
   } finally { await context.close(); }
 }

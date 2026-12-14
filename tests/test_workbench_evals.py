@@ -424,6 +424,27 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["tool_attempts"], 0)
         self.assertNotIn("reference_sql", json.dumps(model.messages))
 
+    async def test_fixed_and_disabled_retrieval_arms(self):
+        from course_content.sql_tasks import SCENARIOS as live
+        case = CASES[0]
+        lab = FakeLab()
+        fixed = ScriptedModel(baseline_reply())
+        row = await run_arm(case, "fixed", fixed, "offline", frozen_input(case), shared_lab=lab)
+        self.assertTrue(row["verdict_correct"])
+        self.assertEqual(row["model_attempts"], 1)
+        self.assertEqual(len(lab.calls), 1)
+        self.assertEqual(lab.calls[0][1], "check_student_sql")
+        self.assertEqual(lab.calls[0][2]["scenarios"], list(live))
+        disabled = ScriptedModel(action("search_course", query="COUNT"), finish())
+        row = await run_arm(case, "agent_without_rag", disabled, "offline", frozen_input(case), shared_lab=lab)
+        self.assertEqual(row["tool_attempts"], 0)
+        self.assertEqual(len(lab.calls), 1)
+        self.assertEqual(row["predicted"], "unknown")
+        working = ScriptedModel(action("check_student_sql", scenarios=list(live)), finish())
+        row = await run_arm(case, "agent_without_rag", working, "offline", frozen_input(case), shared_lab=lab)
+        self.assertEqual(row["predicted"], "passed")
+        self.assertEqual(row["tool_attempts"], 1)
+
     async def test_rag_uses_same_input_and_records_retrieval(self):
         public = frozen_input(CASES[0])
         model = ScriptedModel(baseline_reply(citations=[{"id": "r1.c1", "quote": "NULL 不是空字符串。"}]))

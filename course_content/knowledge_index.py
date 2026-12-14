@@ -22,8 +22,33 @@ LEXICAL_MIN = 0.4
 DENSE_MIN = 0.47
 SQL_TOKENS = {"count(*)": "sqlcountstar", "count(column)": "sqlcountcolumn", "count(列)": "sqlcountcolumn",
               ">=": "sqlgte", "<=": "sqllte", ">": "sqlgt", "<": "sqllt", "is null": "sqlisnull"}
-OUT_OF_SCOPE = re.compile(r"\b(?:json_table|create\s+index|mysql|sql\s+server)\b|并行索引")
-EXPLICIT_SQL_OPERATORS = re.compile(r"\b(?:sum|coalesce|order\s+by|limit)\b")
+OUT_OF_SCOPE = re.compile(
+    r"(?<![a-z0-9_])(?:json_table|create\s+index|mysql|sql\s+server)(?![a-z0-9_])"
+    r"|(?:全文|并行)索引|(?:读音|发音|音标|商务英语)|(?:搭建|配置|部署)数据库集群",
+    re.IGNORECASE,
+)
+# A dense neighbour always exists, even for an unrelated sentence. Require
+# a query-language signal rather than treating words like 查询 or 结果 as proof.
+COURSE_SIGNAL = re.compile(
+    r"(?<![a-z0-9_])(?:select|where|distinct|union|intersect|except|count|sum|total|avg|min|max|coalesce|"
+    r"order\s+by|limit|offset|join|having|group\s+by|exists|not\s+in|like|lower|null|case\s+when|"
+    r"asc|desc|between|and|or|on|using)(?![a-z0-9_])"
+    r"|连接|分组|聚合|别名|子查询|外层|内层|左表|右表|表名|列名|字段|投影|结果列|主键|关联|"
+    r"匹配|记录|计数|行数|列数|几行|几列|多少行|多少列|每组|每类|空值|缺失值|空表|非空|"
+    r"列值|这一列|这一行|每行|一行|补空|筛选|过滤|空字符串|空串|大小写|交集|差集|并集|"
+    r"表格|重复行|排序|降序|升序|求和|累计|最大值|最小值|平均值|三值逻辑|笛卡尔积|"
+    r"条件|阈值|比较运算|大于|小于|等于|[><]=?|去重|每个类别|几条|空着|等号|空白值|"
+    r"名单|总共|右边|左边|一对多|一对一|没有.{0,6}(?:记录|订单|下过单)|没.{0,4}过书|"
+    r"结果集|写法|行与列|门槛|同分|忽略重复|缺少值|零值|多个表",
+    re.IGNORECASE,
+)
+
+
+def in_scope(query):
+    return not OUT_OF_SCOPE.search(query) and bool(COURSE_SIGNAL.search(query))
+
+
+EXPLICIT_SQL_OPERATORS = re.compile(r"(?<![a-z0-9_])(?:sum|coalesce|order\s+by|limit|distinct|exists|except|intersect|union|having|group\s+by|count|min|max)(?![a-z0-9_])")
 SEGMENTS = re.compile(r"[a-z_][a-z_0-9]*|\d+|[\u3400-\u9fff]+")
 HAN = re.compile(r"[\u3400-\u9fff]+")
 logger = logging.getLogger(__name__)
@@ -127,7 +152,7 @@ def search_lessons(query, topic=None, top_k=3):
     chunks = load_lessons()
     tokens = set(lexical_terms(query))
     ranked = []
-    if not OUT_OF_SCOPE.search(query.lower()):
+    if in_scope(query):
         for key, card in chunks.items():
             if card["dialect"] not in {"sqlite", "sql"}:
                 continue
@@ -197,7 +222,7 @@ class KnowledgeIndex:
     def search(self, query, topic=None, top_k=3, mode="hybrid", dialect="sqlite"):
         start = monotonic()
         actual = "keyword" if mode in {"vector", "hybrid"} and self.embedder is None else mode
-        if OUT_OF_SCOPE.search(query.lower()):
+        if not in_scope(query):
             return {"cards": [], "mode": actual, "corpus": self.manifest["corpus_sha256"],
                     "elapsed_ms": round((monotonic() - start) * 1000, 3)}
         candidates = {key for key, value in self.cards.items() if value["dialect"] in {dialect, "sql"}}
@@ -236,7 +261,12 @@ class KnowledgeIndex:
             # Keep named SQL operators ahead of cards matching only incidental words such as NULL.
             named = (set(EXPLICIT_SQL_OPERATORS.findall(f"{card['title']} {card['keywords']}".lower()))
                      if operators else set())
-            return -len(operators & named), -(scores[key] + 0.0006 * (card["topic"] == topic)), key
+            # A compound operator such as COUNT(DISTINCT ...) should not displace
+            # all evidence on a second requested concept for a plain DISTINCT.
+            primary = EXPLICIT_SQL_OPERATORS.search(card["title"].lower()) if operators else None
+            direct = (len(operators & named) if not (named - operators)
+                      else int(bool(primary and primary[0] in operators)))
+            return -direct, -(scores[key] + 0.0006 * (card["topic"] == topic)), key
 
         ranked = sorted(scores, key=rank_key)
         return {"cards": [self.cards[key] for key in ranked[:top_k]], "mode": actual,

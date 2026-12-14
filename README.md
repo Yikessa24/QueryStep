@@ -8,19 +8,34 @@
 
 错题诊断先展示课程依据和实际 SQL 结果，再由 Gemini 补充讲解。学生可以调整查询条件，并保存下次可复用的学习记录。SQL Core 的 24 道题答错后均可做迁移练习，换一组数据验证同一考点，提交后查看 SQLite 的实际结果。启动与正式练习见操作手册第 1～2 节。架构、接口和验收记录见 [多 Agent 扩展开发文档](docs/QueryStep%20多%20Agent%20扩展开发文档.md)。
 
-新增 **SQL 实作工作台**支持在 10 个任务中编写只读查询、执行、查看反例及恢复草稿。LangGraph 实验教练通过任务绑定的 MCP 工具检查查询和检索课程，页面展示执行轨迹、引用和已返回的 token 用量。逐步体验见 [操作手册第 3 节](docs/QueryStep%20本地启动与体验手册.md#3-sql-实作工作台)。
+**SQL 实作工作台**提供 84 个 SQLite 任务。可以保留原始作答、恢复草稿、标记未作答，也可以逐步查看反例和解题方法要求。实验教练直接处理明确的单步请求，复杂问题再交给 LangGraph 选择任务绑定的 MCP 工具。页面展示实际执行记录、引用和可用的 token 统计。逐步体验见 [操作手册第 3 节](docs/QueryStep%20本地启动与体验手册.md#3-sql-实作工作台)。
 
 | 目录 | 职责与当前进度 |
 |---|---|
 | data/ | DBE-KT22 官方归档及本地处理产物 |
 | data_pipeline/ | DBE 原始适配、pyKT 切分和数据指纹，已实现 |
 | kt/ | pyKT 源码定位、训练、权重校验和因果候选评分，已实现 |
-| evals/ | pyKT 题目窗口 late_mean、100 个固定 SQL 案例与四臂诊断比较 |
+| evals/ | pyKT 题目窗口 late_mean、2,290 条 V3 SQL、405 条非标准输入、真实作答集复核、教练与检索对照 |
 | api/ | 学生会话、受约束选题、服务端判分、作答流水和决策回放 |
 | web/ | React / TypeScript 学生练习页和错题辅导 |
 | course_content/、tutor/、migrations/ | 审核题库、只读工具辅导 Agent 和数据库初始化说明 |
 | configs/、deploy/、tests/ | 数据范围、独立环境和回归验证 |
 | docs/、research/ | 计划书与原始 EpiKT 研究材料 |
+
+当前工作台按样例、边界、空表、重复值、稀疏和混合数据六个场景验证。按题目约定比较有序行或保留重复行的无序结果，14 道题另有指定写法。通过只表示在这些数据上未发现差异。
+
+[工作台 V3 评测与复现](docs/SQL工作台V3评测.md)区分了内部回归、外部学生作答与本机模型实验。可阅读[汇总数据](docs/workbench-v3-results.json)和[面试问答](docs/SQL工作台面试问答.md)。[V2 结果](docs/SQL工作台V2评测.md)保留作历史对照。以下命令只运行本地验证。
+
+```sh
+# 快速核对三条用例
+python -m evals.workbench --suite v3 --split test --limit 3 --validate-labels
+
+# 全量 SQL 回归，每轮指定一个新目录
+python -m evals.verify_workbench --output artifacts/sql-regression
+
+# 对比相同任务在批量和逐场景执行下的耗时
+python -m evals.workbench_load --users 6 --compare-batching
+```
 
 ## 1. 环境
 
@@ -32,7 +47,7 @@ conda activate querystep
 python -m pip install -e '.[kt,api,test]'
 ```
 
-启用动态 SQL 教练还需安装 `python -m pip install -e '.[diagnostics]'` 并配置模型；向量检索另需 `.[knowledge]` 和课程索引。未配置教练不影响基本 SQL 运行与验证。
+安装 `python -m pip install -e '.[diagnostics]'` 后可使用直接处理的教练功能，例如「只检查语法」和「运行样例」。复杂提问还需配置模型，向量检索另需 `.[knowledge]` 和课程索引。未配置教练时仍可直接运行 SQL 和提交验证。
 
 在 Linux GPU 主机上，先按驱动安装匹配 CUDA 的 PyTorch 构建。研究目录中的 EpiKT 与 pyKT 实现是训练和评估的源码基准，项目代码只负责适配。
 

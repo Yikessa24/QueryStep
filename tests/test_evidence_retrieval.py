@@ -49,6 +49,13 @@ class EvidenceRetrievalTest(unittest.TestCase):
             finally:
                 index.close()
 
+    def test_scope_keeps_sql_concepts_and_declines_unrelated_requests(self):
+        from course_content.knowledge_index import in_scope
+        for question in ("用 COUNT(*) 统计每一天的天气记录", "怎么按每个类别分组？", "去重时 NULL 怎么算", "SUM 空表"):
+            self.assertTrue(in_scope(question))
+        for question in ("明天会下雨吗", "给我念一下 HAVING 的发音", "安装数据库驱动", "查询机场时刻表"):
+            self.assertFalse(in_scope(question))
+
     def test_reviewed_fallback_covers_workbench_without_embeddings(self):
         expected = (("SUM 空表", "aggregate", "count/sum-null"),
                     ("ORDER BY LIMIT 并列", "select", "select-projection/ordered-limit"),

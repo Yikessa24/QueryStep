@@ -13,10 +13,15 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import DateTime, ForeignKey, JSON, String, UniqueConstraint, func, inspect, select, update
+from sqlalchemy import (Column, DateTime, ForeignKey, Index, JSON, MetaData, String, Table,
+                        UniqueConstraint, func, inspect, select, update)
 from sqlalchemy.orm import Mapped, mapped_column
 
+from course_content.sql_tasks import SCENARIOS, VERSION
+from sql_lab.input_rules import MAX_SQL_BYTES, MAX_SQL_CHARS, SQLText
 from api.db import Attempt, Base, Decision, Learner
+from api.submissions import RAW_DAYS, Submission, SubmissionRoute, new_submission, purge_expired
+from sql_lab.assessment import assessment
 from tutor.provider import measure_calls
 
 
@@ -24,7 +29,7 @@ logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running")
 MAX_ACTIVE = 2
 LEASE_SECONDS = 45
-SERVICE_VERSION = "sql-workbench-v1"
+SERVICE_VERSION = "sql-workbench-v3"
 
 
 def now():
@@ -45,19 +50,19 @@ def epikt_guidance_for_topic(topic: str, candidates: list[dict], *, concepts: tu
     if mean_prob < 0.65:
         tier = "foundation"
         scaffolding = "step_by_step"
-        scenarios = ["sample", "boundary", "empty", "duplicates"]
+        scenarios = list(SCENARIOS)
     elif mean_prob <= 0.85:
         tier = "boundary"
         scaffolding = "targeted_boundary"
         scenarios = (
-            ["boundary", "empty", "duplicates", "sample"]
+            ["boundary", "sparse", "empty", "duplicates", "mixed", "sample"]
             if "null" in concept_set
-            else ["boundary", "duplicates", "empty", "sample"]
+            else ["boundary", "duplicates", "empty", "sparse", "mixed", "sample"]
         )
     else:
         tier = "transfer"
         scaffolding = "concise_transfer"
-        scenarios = ["boundary", "empty", "duplicates", "sample"]
+        scenarios = ["boundary", "sparse", "empty", "duplicates", "mixed", "sample"]
     return {
         "source": "epikt",
         "topic": topic,
@@ -73,7 +78,7 @@ class SQLDraft(Base):
     __tablename__ = "sql_drafts"
     learner_id: Mapped[str] = mapped_column(ForeignKey("learners.id"), primary_key=True)
     task_id: Mapped[str] = mapped_column(String(80), primary_key=True)
-    sql: Mapped[str] = mapped_column(String(6000))
+    sql: Mapped[str] = mapped_column(String(MAX_SQL_CHARS))
     version: Mapped[int] = mapped_column(default=1)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
@@ -87,7 +92,7 @@ class SQLRun(Base):
     task_version: Mapped[str] = mapped_column(String(80))
     request_key: Mapped[str] = mapped_column(String(80))
     digest: Mapped[str] = mapped_column(String(64))
-    sql: Mapped[str] = mapped_column(String(6000))
+    sql: Mapped[str] = mapped_column(String(MAX_SQL_CHARS))
     action: Mapped[str] = mapped_column(String(16))
     message: Mapped[str] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(20), index=True)
@@ -101,18 +106,45 @@ class SQLRun(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
 
+_QUEUE_INDEX = Index("ix_sql_runs_queue", SQLRun.status, SQLRun.created_at)
+_HISTORY_INDEX = Index("ix_sql_runs_task_history", SQLRun.learner_id, SQLRun.task_id, SQLRun.created_at)
+
+
+def migrate(engine):
+    """Adopt existing v1 tables without rewriting drafts or historical evidence."""
+    revisions = Table("query_schema_revisions", MetaData(), Column("id", String(80), primary_key=True))
+    with engine.begin() as connection:
+        revisions.create(connection, checkfirst=True)
+        for table in (SQLDraft.__table__, SQLRun.__table__, Submission.__table__):
+            table.create(connection, checkfirst=True)
+            actual = {c["name"] for c in inspect(connection).get_columns(table.name)}
+            if not set(table.columns.keys()) <= actual:
+                raise RuntimeError(f"Database table {table.name} needs a migration.")
+        revision = "sql_workbench_001"
+        if connection.scalar(select(revisions.c.id).where(revisions.c.id == revision)) is None:
+            for index in (_QUEUE_INDEX, _HISTORY_INDEX):
+                index.create(connection, checkfirst=True)
+            connection.execute(revisions.insert().values(id=revision))
+        revision = "sql_workbench_002"
+        if connection.scalar(select(revisions.c.id).where(revisions.c.id == revision)) is None:
+            connection.execute(revisions.insert().values(id=revision))
+
+
 class DraftRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    sql: str = Field(max_length=6000)
+    sql: str = Field(max_length=MAX_SQL_CHARS, pattern=r"^[^\x00]*$")
     version: int = Field(ge=0, strict=True)
 
 
-class SQLRequest(BaseModel):
+class SkipRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    sql: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6000)]
-    action: Literal["run", "check", "coach"]
-    message: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
     idempotency_key: str = Field(min_length=8, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
+
+
+class SQLRequest(SkipRequest):
+    sql: SQLText
+    action: Literal["run", "check", "coach"]
+    message: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500, pattern=r"^[^\x00]*$")] = ""
 
 
 class Workbench:
@@ -128,18 +160,15 @@ class Workbench:
         self.memories_enabled = False
         self.lab_task = None
         self.lab_ready = None
-        self.coach_reason = ("model_unavailable" if practice.tutor.model is None else
-                             "dependencies_unavailable" if any(find_spec(name) is None for name in
-                                                                ("mcp", "langgraph", "langsmith")) else None)
+        self.routes_available = all(find_spec(name) is not None for name in ("mcp", "langgraph", "langsmith"))
+        self.coach_reason = ("dependencies_unavailable" if not self.routes_available else
+                             "model_unavailable" if practice.tutor.model is None else None)
 
     async def start(self):
         from course_content.sql_tasks import public_tasks
-        from sql_lab.workbench import inspect_sql
 
         self.catalog = public_tasks()
-        self.inspect_sql = inspect_sql
-        SQLDraft.__table__.create(self.db.engine, checkfirst=True)
-        SQLRun.__table__.create(self.db.engine, checkfirst=True)
+        migrate(self.db.engine)
         self.memories_enabled = inspect(self.db.engine).has_table("learning_memories")
         self.dispatcher = asyncio.create_task(self._dispatch())
         self.wake.set()
@@ -229,7 +258,7 @@ class Workbench:
                 draft.version += 1
             return {"sql": draft.sql, "version": draft.version}
 
-    def learning_context(self, db, learner, task):
+    def learning_context(self, db, learner, task, *, coach=True):
         record = db.get(Learner, learner)
         history = db.scalars(select(Attempt).where(Attempt.learner_id == learner)
                              .order_by(Attempt.event_seq.desc()).limit(12)).all()
@@ -247,6 +276,8 @@ class Workbench:
                      "snapshot_history_version": snapshot.history_version,
                      "current_history_version": record.history_version,
                      "model_version": snapshot.trace.get("model_version"), "candidates": []}
+            if epikt["available"] and snapshot.history_version != record.history_version:
+                epikt.update(available=False, reason="stale_prediction")
             if epikt["available"]:
                 for item_id, probability in snapshot.trace.get("epikt_scores", {}).items():
                     item = self.practice.catalog.items.get(int(item_id))
@@ -256,6 +287,12 @@ class Workbench:
                 guidance = epikt_guidance_for_topic(
                     task["topic"], epikt["candidates"], concepts=task.get("concepts", ())
                 )
+        if not coach:
+            context = {"captured_at": now().isoformat() + "Z", "epikt": epikt,
+                       "recent_independent_attempts": recent}
+            if guidance is not None:
+                context["guidance"] = guidance
+            return context
         notes = []
         if self.memories_enabled:
             from api.learning_memory import LearningMemory, active_memories
@@ -263,14 +300,21 @@ class Workbench:
             for memory in db.scalars(active_memories(learner).where(LearningMemory.topic == task["topic"])
                                      .order_by(LearningMemory.updated_at.desc()).limit(4)):
                 notes.append({"id": memory.id, "version": memory.version, "summary": memory.summary})
-        prior = db.scalars(select(SQLRun).where(SQLRun.learner_id == learner, SQLRun.task_id == task["id"],
-                                                SQLRun.status == "completed")
-                           .order_by(SQLRun.created_at.desc()).limit(4)).all()
+        # A later check still follows an earlier hint. Reuse the attribution
+        # captured at submission, never infer independence from the action name.
+        prior = db.execute(
+            select(SQLRun.action, SQLRun.result, Submission.assisted)
+            .outerjoin(Submission, (Submission.run_id == SQLRun.id) & (Submission.learner_id == learner))
+            .where(SQLRun.learner_id == learner, SQLRun.task_id == task["id"], SQLRun.status == "completed",
+                   SQLRun.task_version == str(VERSION))
+            .order_by(SQLRun.created_at.desc(), SQLRun.id.desc()).limit(4)
+        ).all()
         context = {"captured_at": now().isoformat() + "Z", "recent_independent_attempts": recent,
                    "epikt": epikt, "confirmed_notes": notes,
-                   "practice_activity": [{"action": row.action,
-                                           "status": (row.result or {}).get("check", {}).get("status"),
-                                           "assisted": row.action == "coach"} for row in reversed(prior)],
+                   "practice_activity": [{"action": action,
+                                          "status": ((result or {}).get("check") or {}).get("status"),
+                                          "assisted": ((result or {}).get("assistance_provided") if action == "coach"
+                                                       else assisted)} for action, result, assisted in reversed(prior)],
                    "constraints": ["预测仅适用于已有映射的正式题，不是实作题掌握概率。",
                                    "实作、提示后作答和正式首次独立作答分开记录。",
                                    "没有学习证据时先澄清，不推断学生的具体误解。"]}
@@ -284,18 +328,23 @@ class Workbench:
             tasks_by_topic.setdefault(task["topic"], []).append(task)
         with self.db.transaction() as db:
             record = db.get(Learner, learner)
-            passed_task_ids = {
-                row.task_id
-                for row in db.scalars(
-                    select(SQLRun).where(SQLRun.learner_id == learner, SQLRun.status == "completed")
+            passed_task_ids = set(db.scalars(
+                select(SQLRun.task_id).distinct().where(
+                    SQLRun.learner_id == learner, SQLRun.status == "completed",
+                    SQLRun.action == "check", SQLRun.task_version == str(VERSION),
+                    SQLRun.result["check"]["passed"].as_boolean().is_(True),
                 )
-                if (row.result or {}).get("check", {}).get("passed") is True
-            }
+            ))
+            unfinished = {topic: [t for t in tasks if t["id"] not in passed_task_ids]
+                          for topic, tasks in tasks_by_topic.items()}
+            if any(unfinished.values()):
+                tasks_by_topic = {topic: tasks for topic, tasks in unfinished.items() if tasks}
             snapshot = db.scalar(
                 select(Decision).where(Decision.learner_id == learner)
                 .order_by(Decision.history_version.desc()).limit(1)
             )
-            if snapshot and snapshot.source == "epikt":
+            if (snapshot and snapshot.source == "epikt" and record
+                    and snapshot.history_version == record.history_version):
                 grouped: dict[str, list[dict]] = {}
                 for item_id, probability in snapshot.trace.get("epikt_scores", {}).items():
                     item = self.practice.catalog.items.get(int(item_id))
@@ -313,7 +362,7 @@ class Workbench:
                     scored_topics.sort(key=lambda row: (row[0], row[1]))
                     _, weakest_topic, candidates = scored_topics[0]
                     topic_tasks = tasks_by_topic[weakest_topic]
-                    chosen = next((t for t in topic_tasks if t["id"] not in passed_task_ids), topic_tasks[0])
+                    chosen = topic_tasks[0]
                     guidance = epikt_guidance_for_topic(
                         weakest_topic, candidates, concepts=chosen.get("concepts", ())
                     )
@@ -341,7 +390,7 @@ class Workbench:
                 item = self.practice.catalog.items.get(row.item_id)
                 if item and item.topic in tasks_by_topic:
                     topic_tasks = tasks_by_topic[item.topic]
-                    chosen = next((t for t in topic_tasks if t["id"] not in passed_task_ids), topic_tasks[0])
+                    chosen = topic_tasks[0]
                     return {
                         "available": True,
                         "source": "history_fallback",
@@ -350,7 +399,7 @@ class Workbench:
                         "topic": item.topic,
                         "guidance_tier": "foundation",
                         "scaffolding_level": "step_by_step",
-                        "priority_scenarios": ["sample", "boundary", "empty", "duplicates"],
+                        "priority_scenarios": list(SCENARIOS),
                         "mean_predicted_probability": None,
                         "candidate_count": 0,
                         "model_version": None,
@@ -360,9 +409,47 @@ class Workbench:
                     }
         return {"available": False, "source": "none", "reason": "no_epikt_or_history"}
 
+    @staticmethod
+    def _assisted(db, learner, task_id):
+        return db.scalar(select(SQLRun.id).where(
+            SQLRun.learner_id == learner, SQLRun.task_id == task_id,
+            SQLRun.status == "completed", SQLRun.action == "coach",
+            SQLRun.task_version == str(VERSION),
+            SQLRun.result["assistance_provided"].as_boolean().is_(True)
+        ).limit(1)) is not None
+
+    def record_invalid(self, learner, task_id, key, raw):
+        self.task(task_id)
+        with self.db.transaction() as db:
+            self.practice._lock_learner(db, learner)
+            new_submission(db, learner, task_id, key, raw, now(),
+                           assisted=self._assisted(db, learner, task_id))
+
+    def submissions(self, learner, task_id):
+        self.task(task_id)
+        cutoff = now() - timedelta(days=RAW_DAYS)
+        with self.db.transaction() as db:
+            records = db.execute(select(Submission, SQLRun.sql, SQLRun.status, SQLRun.action, SQLRun.result)
+                .outerjoin(SQLRun, (SQLRun.id == Submission.run_id) & (SQLRun.learner_id == learner))
+                .where(Submission.learner_id == learner, Submission.task_id == task_id,
+                       Submission.created_at >= cutoff)
+                .order_by(Submission.ordinal.desc()).limit(20))
+            items = []
+            for row, sql, status, action, result in records:
+                value = (result or {}).get("assessment", {})
+                verdict = value.get("verdict") if row.run_id else row.validation
+                items.append({"attempt_number": row.ordinal, "run_id": row.run_id,
+                              "raw_sql": row.raw_sql.decode() if row.raw_sql is not None else None,
+                              "normalized_sql": sql, "action": action, "assisted": row.assisted,
+                              "validation": row.validation, "status": status, "assessment": value,
+                              "verdict": verdict or ("system_error" if status == "failed" else "inconclusive"),
+                              "submitted_at": row.created_at.isoformat() + "Z"})
+            return {"retention_days": RAW_DAYS, "items": items}
+
     async def submit(self, learner, task_id, body):
         task = self.task(task_id)
-        digest = sha256(json.dumps({"task": task_id, "sql": body.sql, "action": body.action,
+        normalized = body.sql.strip()
+        digest = sha256(json.dumps({"task": task_id, "sql": normalized, "action": body.action,
                                     "message": body.message}, sort_keys=True).encode()).hexdigest()
         with self.db.transaction() as db:
             self.practice._lock_learner(db, learner)
@@ -385,9 +472,13 @@ class Workbench:
                 raise HTTPException(503, "实作服务正在处理较多请求，请稍后重试。")
             run = SQLRun(id=uuid4().hex, learner_id=learner, task_id=task_id,
                          task_version=str(task["version"]), request_key=body.idempotency_key, digest=digest,
-                         sql=body.sql, action=body.action, message=body.message, status="queued", state={},
-                         context=self.learning_context(db, learner, task), events=[], result=None, created_at=now())
+                         sql=normalized, action=body.action, message=body.message, status="queued", state={},
+                         context=self.learning_context(db, learner, task, coach=body.action == "coach"),
+                         events=[], result=None, created_at=now())
             db.add(run)
+            db.flush()
+            new_submission(db, learner, task_id, body.idempotency_key, body.sql, run.created_at, run=run,
+                           assisted=body.action == "coach" or self._assisted(db, learner, task_id))
             result = self._view(run)
         self.wake.set()
         return result
@@ -447,22 +538,28 @@ class Workbench:
         return result
 
     async def _dispatch(self):
+        next_purge = 0
         while not self.closed:
             self.wake.clear()
             try:
                 with self.db.transaction() as db:
+                    if monotonic() >= next_purge:
+                        purge_expired(db, now())
+                        next_purge = monotonic() + 3600
                     db.execute(update(SQLRun).where(SQLRun.status == "running", SQLRun.lease_until < now())
                                .values(status="interrupted", owner=None, lease_until=None))
-                    identifiers = list(db.scalars(select(SQLRun.id).where(SQLRun.status == "queued")
-                                                  .order_by(SQLRun.created_at).limit(MAX_ACTIVE - len(self.tasks))))
-                for identifier in identifiers:
+                    pending = db.execute(
+                        select(SQLRun.id, SQLRun.updated_at).where(SQLRun.status == "queued")
+                        .order_by(SQLRun.created_at).limit(MAX_ACTIVE - len(self.tasks))
+                    ).all()
+                for identifier, queued_at in pending:
                     token = uuid4().hex
                     with self.db.transaction() as db:
                         claimed = db.execute(update(SQLRun).where(SQLRun.id == identifier, SQLRun.status == "queued")
                                              .values(status="running", owner=token,
                                                      lease_until=now() + timedelta(seconds=LEASE_SECONDS))).rowcount
                     if claimed:
-                        task = asyncio.create_task(self._execute(identifier, token))
+                        task = asyncio.create_task(self._execute(identifier, token, queued_at))
                         self.tasks[identifier] = task
                         task.add_done_callback(lambda _, identifier=identifier: self._settled(identifier))
             except Exception as error:
@@ -486,7 +583,7 @@ class Workbench:
                 self._check_context(db, run)
                 values["state"] = deepcopy(state)
             if event is not None:
-                values["events"] = [*run.events, {**deepcopy(event), "seq": len(run.events) + 1}]
+                values["events"] = [*run.events, {**deepcopy(event), "trace_id": identifier, "seq": len(run.events) + 1}]
             if result is not None:
                 values["result"] = result
             if status:
@@ -498,7 +595,8 @@ class Workbench:
             if not changed:
                 raise asyncio.CancelledError
 
-    async def _execute(self, identifier, token):
+    async def _execute(self, identifier, token, queued_at):
+        queue_ms = round(max(0, (now() - queued_at).total_seconds() * 1000), 2)
         started = monotonic()
         with self.db.transaction() as db:
             run = db.get(SQLRun, identifier)
@@ -530,10 +628,18 @@ class Workbench:
                         cancel_event.set()
                     await publish({"type": "tool_completed", "tool": action,
                                    "elapsed_ms": round((monotonic() - started) * 1000, 2)})
+            if action == "coach":
+                route = result.get("metrics", {}).get("route")
+                result["assistance_provided"] = bool(
+                    route == "hint" or result.get("citations") or
+                    any(not e.get("error") and e.get("tool") != "search_course"
+                        for e in result.get("evidence", [])))
+            result["assessment"] = assessment(result)
             prior_metrics = result.get("metrics", {})
             usage = {name: sum(call[name] for call in calls) if calls and all(name in call for call in calls) else None
                      for name in ("prompt_tokens", "completion_tokens", "total_tokens")}
             result["metrics"] = {**prior_metrics, "service_version": SERVICE_VERSION,
+                                 "trace_id": identifier, "queue_wait_ms": queue_ms,
                                  "task_version": str(self.task(task_id)["version"]),
                                  "attempt_elapsed_ms": round((monotonic() - started) * 1000, 2),
                                  "provider_calls_this_attempt": len(calls), "usage_this_attempt": usage,
@@ -544,16 +650,23 @@ class Workbench:
                 self._save(identifier, token, status="interrupted")
             raise
         except Exception as error:
-            logger.warning("SQL run interrupted (%s)", type(error).__name__)
+            logger.warning("SQL run %s interrupted (%s)", identifier, type(error).__name__)
             with suppress(asyncio.CancelledError):
-                self._save(identifier, token, event={"type": "failed", "code": type(error).__name__},
+                self._save(identifier, token, event={"type": "failed", "code": type(error).__name__,
+                                                         "queue_wait_ms": queue_ms},
                            result={"kind": action, "text": "本轮暂未完成，输入和已取得的证据已保留，可重试恢复。"},
                            status="failed")
 
     async def _coach(self, task_id, sql, message, context, state, checkpoint, publish):
-        if self.coach_reason:
+        from tutor.workbench_routes import VERSION as ROUTER_VERSION, direct_reply, route_for
+
+        if state and state.get("version") == ROUTER_VERSION:
+            return deepcopy(state["reply"])
+        route = route_for(message) if not state and self.routes_available else None
+        shortcut = route and route.kind != "agent"
+        if self.coach_reason and not shortcut:
             return {"kind": "coach", "mode": "evidence_only", "evidence": [], "citations": [],
-                    "text": "实验教练当前不可用；请先使用运行 SQL 与提交验证，输入仍保留。",
+                    "text": "复杂诊断当前不可用。可以先使用运行 SQL 与提交验证，输入仍保留。",
                     "learning_context": context, "metrics": {"finish_reason": self.coach_reason,
                     "model": self.model_id, "model_calls": 0, "tool_calls": 0}}
         from langsmith import tracing_context
@@ -567,7 +680,7 @@ class Workbench:
             try:
                 if name == "search_course":
                     response = await lab.call("workbench", KNOWLEDGE_TOOL, {
-                        "query": arguments["query"], "topic": task["topic"], "top_k": 3,
+                        "query": arguments["query"], "topic": arguments.get("topic", task["topic"]), "top_k": 3,
                     }, timeout=5)
                     await publish({"type": "retrieval_version", "tool": "search_course",
                                    "data": {"mode": response["mode"], "corpus": response["corpus"]}})
@@ -579,17 +692,23 @@ class Workbench:
                     self.lab_task.cancel()
                     await asyncio.gather(self.lab_task, return_exceptions=True)
                 raise
+        if shortcut:
+            result = await direct_reply(route, task, context, tool=tool, publish=publish)
+            await checkpoint({"version": ROUTER_VERSION, "reply": result})
+            return result
         if self.practice.tutor.model is not None:
             await self._get_lab()
         with tracing_context(enabled=False):
-            return await WorkbenchCoach(self.practice.tutor.model, self.model_id).run(
+            result = await WorkbenchCoach(self.practice.tutor.model, self.model_id).run(
                 task, sql, message, context, tool=tool, state=state or None,
                 checkpoint=checkpoint, publish=publish,
             )
+            result["metrics"]["route"] = "agent"
+            return result
 
 
 def router(learner):
-    routes = APIRouter(prefix="/api/sql")
+    routes = APIRouter(prefix="/api/sql", route_class=SubmissionRoute)
 
     def service(request: Request):
         instance = request.app.state.workbench
@@ -600,7 +719,9 @@ def router(learner):
     @routes.get("/tasks")
     def tasks(request: Request, user: str = Depends(learner)):
         instance = service(request)
-        return {"available": True, "tasks": instance.catalog, "coach_available": instance.coach_reason is None,
+        return {"available": True, "tasks": instance.catalog,
+                "sql_limits": {"characters": MAX_SQL_CHARS, "utf8_bytes": MAX_SQL_BYTES},
+                "coach_available": instance.coach_reason is None, "routes_available": instance.routes_available,
                 "coach_reason": instance.coach_reason, "recommendation": instance.recommend_task(user)}
 
     @routes.get("/tasks/{task_id}")
@@ -611,8 +732,21 @@ def router(learner):
     def draft(task_id: str, body: DraftRequest, request: Request, user: str = Depends(learner)):
         return service(request).save_draft(user, task_id, body)
 
+    @routes.get("/tasks/{task_id}/submissions")
+    def submissions(task_id: str, request: Request, user: str = Depends(learner)):
+        return service(request).submissions(user, task_id)
+
+    @routes.post("/tasks/{task_id}/skip")
+    def skip(task_id: str, body: SkipRequest, request: Request, user: str = Depends(learner)):
+        service(request).record_invalid(user, task_id, body.idempotency_key, "")
+        return {"verdict": "unanswered"}
+
+    def submission_learner(request: Request, user: str = Depends(learner)):
+        request.state.sql_learner = user
+        return user
+
     @routes.post("/tasks/{task_id}/runs", status_code=202)
-    async def submit(task_id: str, body: SQLRequest, request: Request, user: str = Depends(learner)):
+    async def submit(task_id: str, body: SQLRequest, request: Request, user: str = Depends(submission_learner)):
         return await service(request).submit(user, task_id, body)
 
     @routes.get("/runs/{identifier}")

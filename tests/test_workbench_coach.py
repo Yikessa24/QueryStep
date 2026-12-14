@@ -774,6 +774,32 @@ class WorkbenchCoachTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(prompt["task"], TASK)
                 self.assertEqual(prompt["student_sql"], SQL)
 
+    async def test_server_cites_complete_evidence_when_planner_only_selected_sample(self):
+        from course_content.sql_tasks import SCENARIOS
+        from tutor.workbench_coach import required_evidence
+        model = Model(planned(action("run_student_sql")),
+                      planned(action("check_student_sql", scenarios=list(SCENARIOS))),
+                      finished("e1", context_use="foundation"))
+        result, _, _ = await self.run_coach(model, context={})
+        self.assertEqual(result["metrics"]["added_citations"], ["e2"])
+        self.assertEqual(result["metrics"]["model_context_use"], "foundation")
+        self.assertEqual(result["metrics"]["context_use"], "none")
+        self.assertIn("e2", [c["id"] for c in result["citations"]])
+        self.assertEqual(result["check"]["checked"], 6)
+        partial = result["evidence"][1]
+        partial["data"]["checked"] = 5
+        self.assertEqual(required_evidence([partial]), [])
+
+    async def test_valid_teaching_policy_and_planner_suggestion_are_separate(self):
+        context = {"epikt": {"available": True, "candidates": [{"item_id": 5}]},
+                   "guidance": {"source": "epikt", "recommended_context_use": "transfer"}}
+        model = Model(planned(action("inspect_student_sql")), finished("e1", context_use="boundary"))
+        result, _, _ = await self.run_coach(model, context=context)
+        self.assertEqual(result["metrics"]["context_use"], "transfer")
+        self.assertEqual(result["metrics"]["model_context_use"], "boundary")
+        self.assertIn("迁移练习", result["text"])
+        self.assertTrue(result["metrics"]["epikt_guidance_applied"])
+
     async def test_empty_history_metadata_does_not_claim_personalization(self):
         context = {"captured_at": "2026-11-20", "recent_independent_attempts": [],
                    "epikt": {"available": False, "reason": "no_prediction"},
@@ -831,7 +857,7 @@ class WorkbenchCoachTest(unittest.IsolatedAsyncioTestCase):
         model = Model(
             planned(action("run_student_sql", scenario="sample")),
             planned(action("check_student_sql", scenarios=["boundary", "duplicates", "empty"])),
-            planned(action("check_student_sql", scenarios=["sample"])),
+            planned(action("check_student_sql", scenarios=["sample", "sparse", "mixed"])),
             finished("e2", "e3"),
         )
         result, _, _ = await self.run_coach(model)
@@ -841,12 +867,12 @@ class WorkbenchCoachTest(unittest.IsolatedAsyncioTestCase):
         # Round 2 after run_student_sql(sample): sample is still unchecked.
         p1 = json.loads(model.messages[1][-1]["content"])
         self.assertEqual(p1["checked_scenarios"], {})
-        self.assertEqual(p1["unchecked_scenarios"], ["sample", "boundary", "empty", "duplicates"])
-        # Round 3 after checking boundary/duplicates/empty: only sample remains unchecked.
+        self.assertEqual(p1["unchecked_scenarios"], ["sample", "boundary", "empty", "duplicates", "sparse", "mixed"])
+        # Round 3 after checking boundary/duplicates/empty: sample, sparse and mixed remain unchecked.
         p2 = json.loads(model.messages[2][-1]["content"])
         self.assertEqual(p2["checked_scenarios"], {"0": ["boundary", "duplicates", "empty"]})
-        self.assertEqual(p2["unchecked_scenarios"], ["sample"])
-        # Round 4 after checking sample: all 4 scenarios verified.
+        self.assertEqual(p2["unchecked_scenarios"], ["sample", "sparse", "mixed"])
+        # Round 4 after checking sample, sparse and mixed: all six verified.
         p3 = json.loads(model.messages[3][-1]["content"])
         self.assertEqual(p3["unchecked_scenarios"], [])
 
@@ -914,7 +940,7 @@ class WorkbenchCoachTest(unittest.IsolatedAsyncioTestCase):
             },
         }
         v4_model = Model(
-            planned(action("check_student_sql", scenarios=["sample", "boundary", "empty", "duplicates"])),
+            planned(action("check_student_sql", scenarios=["sample", "boundary", "empty", "duplicates", "sparse", "mixed"])),
             finished("e1", context_use="transfer"),
         )
         v4_result, _, _ = await self.run_coach(v4_model, context=epikt_context)

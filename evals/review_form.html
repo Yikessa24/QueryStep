@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>QueryStep · SQL 辅导盲评</title>
+<style>
+* {box-sizing:border-box}
+:root {--ink:#172f29;--green:#12664f;--muted:#536d64;--line:#d4ded6;--paper:#f5f6ef;--rust:#a14625}
+body {margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 system-ui,"PingFang SC",sans-serif}
+header,main,footer {max-width:1260px;margin:auto;padding:18px clamp(12px,3vw,40px)}
+.row {display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.between {justify-content:space-between}
+.logo {color:var(--green);font-size:21px;letter-spacing:-.6px;font-weight:750}
+small,.muted,footer {color:var(--muted);font-size:13px}
+button,input,textarea {border:1px solid #b2c6bc;color:var(--ink);background:#fff;font:inherit;padding:7px 12px;border-radius:7px;max-width:100%}
+button,summary,label.choice {cursor:pointer}
+button:hover:not(:disabled) {border-color:var(--green);background:#f0f8f4}
+button:disabled {opacity:.5;cursor:default}
+button.primary,button.primary:hover:not(:disabled),.choice:has(:checked) {background:var(--green);color:white;border-color:var(--green)}
+button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible,.choice:focus-within {outline:3px solid #de9f41;outline-offset:2px}
+input[type=number] {width:74px;padding:4px 8px}
+#reviewer {width:145px}
+.nav {border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-top:16px;padding:12px 0}
+progress {width:124px;max-width:36vw;accent-color:var(--green)}
+main {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:22px;align-items:start;padding-top:0}
+section {border:1px solid var(--line);border-radius:14px;background:white;padding:clamp(15px,2vw,26px);min-width:0;overflow-wrap:anywhere}
+h1,h2,h3,p,pre {margin:0 0 12px}
+h1 {font-size:23px;line-height:1.35}
+h2 {font-size:19px}
+h3 {font-size:15px;margin:18px 0 6px}
+.kicker {letter-spacing:.06em;color:var(--green);font-size:13px;font-weight:650;margin-bottom:6px}
+pre {font:14px/1.65 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;border-radius:9px;background:#f0f4ef}
+#sql {background:#173c34;color:#e5f5e8}
+details {border-top:1px solid var(--line);padding:10px 0}
+summary {font-size:14px;color:var(--green);font-weight:600}
+.scroll {width:100%;overflow:auto}
+table {width:100%;border-collapse:collapse;margin:8px 0 12px;font:13px/1.5 ui-monospace,Menlo,monospace}
+caption {text-align:left;color:var(--muted);font-weight:600;margin:7px 0}
+td,th {text-align:left;border-bottom:1px solid var(--line);padding:7px;white-space:nowrap}
+th {background:#f2f6f2}
+.reply {background:#eef7f1;border-left:3px solid #288769;padding:14px;margin:20px 0;white-space:pre-wrap}
+.reply p:last-child {margin-bottom:0}
+fieldset {min-width:0;margin:12px 0 18px;padding:0 0 14px;border:none;border-bottom:1px solid var(--line)}
+legend {padding:0;line-height:1.5;margin-bottom:8px}
+.choice {position:relative;font-size:14px;text-align:center;flex:1;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
+.choice input {position:absolute;opacity:0;inset:0;cursor:pointer;width:100%;height:100%;margin:0}
+.choice:has(input[value=skip]:checked) {background:#eaece7;color:#42584e;border-color:#bfcdc4}
+.negative legend {color:var(--rust)}
+.negative .choice:has(input[value=yes]:checked) {background:var(--rust);border-color:var(--rust)}
+textarea {display:block;width:100%;resize:vertical;min-height:62px;margin:6px 0 12px}
+#status {min-height:1.5em;color:var(--rust);font-size:13px}
+footer {padding-top:0}
+@media(max-width:830px) {main {grid-template-columns:minmax(0,1fr);gap:12px}.row {gap:7px}.nav {align-items:flex-start}button {font-size:14px;padding:7px 9px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="row between">
+    <div class="row"><span class="logo">QueryStep</span><b>SQL 辅导盲评</b><small id="role"></small></div>
+    <div class="row">
+      <label for="reviewer">匿名代号</label>
+      <input id="reviewer" maxlength="48" placeholder="如 tutor_03" autocomplete="off" spellcheck="false">
+      <input id="file" type="file" accept=".json" hidden>
+      <button id="resume">导入进度</button><button id="export" class="primary">导出 JSON</button>
+    </div>
+  </div>
+  <div class="row between nav">
+    <div class="row"><label for="index">第</label><input id="index" type="number" min="1"><span id="count"></span>
+      <button id="prev">上一条</button><button id="next">下一条</button></div>
+    <div class="row"><progress id="bar" value="0" aria-label="已评项目"></progress><span id="progress" class="muted"></span>
+      <button id="missing">找未评项</button></div>
+  </div>
+  <div id="status" role="status" aria-live="polite"></div>
+</header>
+<main>
+  <section>
+    <p id="topic" class="kicker"></p><h1 id="title"></h1><p id="prompt"></p>
+    <details id="sample"><summary>样例表与字段</summary><div id="tables"></div></details>
+    <h3>学生 SQL</h3><pre id="sql"></pre><p id="message"></p>
+    <div class="reply"><div class="kicker" id="verdict"></div><p id="response"></p><p id="question"></p></div>
+    <div id="evidence"></div>
+  </section>
+  <section>
+    <h2>独立评阅</h2>
+    <p class="muted">按描述选择。证据不足可保留“未评”。第 4 项选“是”表示泄露答案。</p>
+    <div id="criteria"></div>
+    <label for="note">复核备注 <small>选填，限 1,000 字</small></label>
+    <textarea id="note" maxlength="1000" rows="2" placeholder="可记录争议原因或缺少的证据"></textarea>
+    <div class="row between"><small id="saved"></small><button class="primary" id="advance">下一条 →</button></div>
+  </section>
+</main>
+<footer>本页只在本地浏览器内运行。关闭前请导出 JSON，支持中途保存。再次打开原页面可导入进度。只需交回本人导出的 JSON 文件。</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const { items, ...info } = JSON.parse(new TextDecoder().decode(
+  Uint8Array.from(atob("__BLIND_PACKET_BASE64__"), c => c.charCodeAt(0))));
+const fields = Object.keys(info.criteria);
+const blank = () => Object.fromEntries(fields.map(key => [key, null]));
+const tier = {foundation:"基础",basic:"基础",boundary:"边界",transfer:"迁移"};
+const verdicts = {passed:"通过",mismatch:"结果有差异",rejected:"拒绝执行",requirement_mismatch:"方法不符"};
+const values = {yes:true, no:false, skip:null};
+let current = 0, dirty = false;
+items.forEach(item => {item.ratings = blank(); item.note = null;});
+$("role").textContent = "评阅包 " + info.role;
+$("index").max = items.length;
+$("count").textContent = "/ " + items.length + " 条";
+$("bar").max = fields.length * items.length;
+
+function add(parent, tag, text) {
+  const element = document.createElement(tag);
+  if (text != null) element.textContent = text;
+  parent.append(element);
+  return element;
+}
+function table(parent, data, name) {
+  const box = add(parent, "div"); box.className = "scroll";
+  const grid = add(box, "table");
+  add(grid, "caption", name + " · " + data.rows.length + " 行");
+  const head = add(add(grid, "thead"), "tr");
+  data.columns.forEach((c,i) => add(head, "th", c + (data.types ? " " + data.types[i] : "")));
+  const body = add(grid,"tbody");
+  for (const row of data.rows) {
+    const tr = add(body, "tr");
+    for (const cell of row) add(tr, "td", cell === null ? "NULL" : JSON.stringify(cell));
+  }
+}
+function details(title) {
+  const el = add($("evidence"), "details");
+  add(el, "summary", title);
+  return el;
+}
+function showEvidence(reply) {
+  $("evidence").replaceChildren();
+  const observations = reply.evidence || [];
+  for (const e of observations) {
+    const data = e.data || {};
+    const block = details([e.id, e.tool, data.status].filter(Boolean).join(" · "));
+    const example = data.counterexample;
+    if (example) {
+      add(block, "h3", "反例 · " + example.scenario);
+      for (const t of example.tables || []) table(block, t, t.name);
+      if (example.actual?.rows) table(block, example.actual, "实际结果");
+      if (example.expected?.rows) table(block, example.expected, "预期结果");
+    }
+    if (data.rows && data.columns) table(block, data, "执行结果");
+    for (const card of data.cards || []) {
+      add(block, "h3", card.title); add(block, "p", card.text);
+    }
+    const raw = add(block, "details");
+    add(raw, "summary", "查看完整观察记录");
+    add(raw, "pre", JSON.stringify(e, null, 2));
+  }
+  if (!observations.length) add($("evidence"),"small","没有随答复提供工具记录。");
+  if (reply.citations?.length) add(details("答复引用"), "pre", JSON.stringify(reply.citations,null,2));
+}
+
+function status(text = "") { $("status").textContent = text; }
+function progress() {
+  const n = items.reduce((total,item) => total + fields.filter(k => item.ratings[k] !== null).length,0);
+  $("progress").textContent = n + " / " + $("bar").max + " 项";
+  $("bar").value = n;
+  $("missing").disabled = n === $("bar").max;
+  $("saved").textContent = dirty ? "更改待导出" : "没有待导出的更改";
+}
+function changed() {dirty = true; progress(); status();}
+function show(index) {
+  current = Math.max(0, Math.min(items.length-1, index));
+  const item = items[current];
+  const {input, response, learner_tier} = JSON.parse(item.body);
+  $("index").value = current+1;
+  $("prev").disabled = current === 0;
+  $("next").disabled = $("advance").disabled = current === items.length-1;
+  $("title").textContent = input.task.title;
+  $("topic").textContent = input.task.dialect.toUpperCase() + "   /   教学档位 · " + (tier[learner_tier] || "未指定");
+  $("prompt").textContent = input.task.prompt;
+  $("sample").open = false;
+  $("tables").replaceChildren();
+  for (const t of input.task.tables) table($("tables"), t, t.name);
+  $("sql").textContent = input.sql;
+  $("message").textContent = input.message;
+  $("verdict").textContent = "辅导答复 · " + (verdicts[response.verdict] || response.verdict || "未给结论");
+  $("response").textContent = response.text || "无文字答复";
+  $("question").textContent = response.question || "";
+  $("question").hidden = !response.question;
+  showEvidence(response);
+  for (const radio of document.querySelectorAll("input[type=radio]")) {
+    radio.checked = item.ratings[radio.name] === values[radio.value];
+  }
+  $("note").value = item.note || "";
+  status(); progress(); window.scrollTo(0,0);
+}
+fields.forEach((key,i) => {
+  const field = add($("criteria"), "fieldset");
+  if (key === "reveals_solution") field.className = "negative";
+  add(field,"legend", (i+1) + ". " + info.criteria[key].replace("此项 true 为负面。", ""));
+  const row = add(field, "div"); row.className = "row";
+  for (const [value,caption] of [["yes","是"],["no","否"],["skip","未评"]]) {
+    const label = add(row, "label", caption); label.className = "choice";
+    const radio = add(label, "input");
+    Object.assign(radio, {type:"radio",name:key,value});
+    radio.onchange = () => {items[current].ratings[key] = values[value]; changed();};
+  }
+});
+$("index").onchange = () => {
+  const n = $("index").valueAsNumber;
+  show(Number.isInteger(n) ? n-1 : current);
+};
+$("prev").onclick = () => show(current-1);
+$("next").onclick = $("advance").onclick = () => show(current+1);
+$("missing").onclick = () => {
+  for (let i=1; i<=items.length; i++) {
+    const target = (current+i) % items.length;
+    if (fields.some(k => items[target].ratings[k] === null)) return show(target);
+  }
+};
+$("note").oninput = () => {items[current].note = $("note").value || null; changed();};
+$("reviewer").oninput = changed;
+const validName = name => typeof name === "string" && /^[a-zA-Z0-9_-]{2,48}$/.test(name);
+$("export").onclick = () => {
+  const reviewer = $("reviewer").value.trim();
+  if (!validName(reviewer)) {
+    status("匿名代号须含 2 到 48 个英文字母、数字、下划线或短横线。"); $("reviewer").focus(); return;
+  }
+  // Embed the trusted original JSON verbatim to preserve numeric types for the digest.
+  const records = items.map(({id,ratings,note,body}) =>
+    JSON.stringify({id,ratings,note}).slice(0,-1) + "," + body.slice(1));
+  const text = JSON.stringify({...info,reviewer}).slice(0,-1) + ',"items":[' + records.join(",") + "]}";
+  const link = add(document.body, "a");
+  const url = URL.createObjectURL(new Blob([text], {type:"application/json"}));
+  link.href = url;
+  link.download = "querystep-" + info.packet.slice(0,8) + "-" + info.role + "-" + reviewer + ".json";
+  link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url),30000);
+  dirty = false; progress(); status("已请求下载，请确认文件已保存。未评项保留为空。");
+};
+$("resume").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  $("file").value = "";
+  if (!file) return;
+  try {
+    const packet = JSON.parse(await file.text());
+    if (packet.packet !== info.packet || packet.version !== info.version || packet.role !== info.role
+        || !validName(packet.reviewer) || !Array.isArray(packet.items) || packet.items.length !== items.length)
+      throw Error();
+    const edits = new Map(packet.items.map(r => [r.id,r]));
+    // Only copy annotations, never replace the form's trusted prompts or responses.
+    const restored = items.map(item => {
+      const {id,ratings,note,...body} = edits.get(item.id);
+      if (JSON.stringify(body) !== JSON.stringify(JSON.parse(item.body)) || !ratings ||
+          Object.keys(ratings).length !== fields.length ||
+          fields.some(k => ![true,false,null].includes(ratings[k])) ||
+          (note !== null && (typeof note !== "string" || note.length>1000))) throw Error();
+      return {ratings,note};
+    });
+    if (dirty && !window.confirm("当前修改尚未导出，仍要用导入的进度覆盖吗？")) return;
+    restored.forEach((r,i) => Object.assign(items[i],r));
+    $("reviewer").value = packet.reviewer;
+    dirty = false;
+    show(items.findIndex(item => fields.some(k => item.ratings[k] === null)));
+    status("进度已导入。");
+  } catch {
+    status("无法导入。请使用本页面导出的原始 JSON，当前填写内容已保留。");
+  }
+};
+window.addEventListener("beforeunload", event => {
+  if (dirty) {event.preventDefault(); event.returnValue = true;}
+});
+show(0);
+</script>
+</body>
+</html>

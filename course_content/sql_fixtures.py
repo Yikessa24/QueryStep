@@ -57,4 +57,20 @@ FIXTURES = {
     JOIN_VARIANT: left_join(JOIN_VARIANT, ((1, "paid"), (2, "paid"), (3, "paid"))),
 }
 
+# Additional synthetic distributions for evaluation; existing IDs remain immutable.
+GROUP_STRESS = {
+    "empty": (0, 0, 0, 0), "single": (1, 0, 0, 0), "ties": (3, 3, 3, 3),
+    "imbalanced": (12, 0, 1, 5), "threshold": (50, 49, 51, 1), "gaps": (0, 2, 0, 4),
+}
+JOIN_STRESS = {
+    "none": (), "none_paid": ((1, "pending"), (2, "pending"), (3, "cancelled")),
+    "one": ((2, "paid"),), "all_but_one": ((1, "paid"), (3, "paid")),
+}
+for name, counts in GROUP_STRESS.items():
+    key = f"grouping_stress_{name}@1"
+    FIXTURES[key] = grouping(key, counts)
+for name, source in JOIN_STRESS.items():
+    key = f"join_stress_{name}@1"
+    FIXTURES[key] = left_join(key, source)
+
 PARAMETERIZED_QUERIES = frozenset({"having_gt", "having_gte"})
